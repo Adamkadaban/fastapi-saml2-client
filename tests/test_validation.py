@@ -144,6 +144,17 @@ def test_rejects_a_response_envelope_that_breaks_one_rule(idp, spec, validate, c
         validate(idp.response(spec, **changes))
 
 
+@pytest.mark.parametrize("change", [lambda url: url + "x", lambda url: url[:-1]])
+def test_addresses_have_to_match_exactly(idp, spec, validate, change):
+    for wrong in (
+        {"spec": replace(spec, recipient=change(spec.recipient))},
+        {"spec": replace(spec, audiences=((change(SP_ENTITY_ID),),))},
+        {"spec": spec, "destination": change(spec.recipient)},
+    ):
+        with pytest.raises(ValidationError):
+            validate(idp.response(**wrong))
+
+
 def test_destination_is_mandatory_only_on_signed_responses(idp, spec, validate):
     validate(idp.response(spec, destination=None))
     with pytest.raises(ValidationError, match="addressed to None"):

@@ -39,7 +39,7 @@ from .errors import (
     MetadataError,
     ReplayError,
     SAMLError,
-    StoreFullError,
+    StoreError,
     UntrustedSignatureError,
     ValidationError,
 )
@@ -92,6 +92,7 @@ _BROWSER_TOKEN: Final = re.compile(r"[A-Za-z0-9_-]{43}")
 _ALL_SESSIONS: Final = "all"
 _ANY_SESSION: Final = "any"
 _LOGOUT_LIFETIME: Final = timedelta(minutes=5)
+_MAX_LOGGED: Final = 1000
 
 
 class _PendingLogin(pydantic.BaseModel):
@@ -104,6 +105,8 @@ class _PendingLogin(pydantic.BaseModel):
     return_path: str
     force_authn: bool
     authn_contexts: tuple[str, ...]
+    previous_session: str | None
+    """Key of the session that the new one replaces."""
 
 
 class _PendingLogout(pydantic.BaseModel):
@@ -232,9 +235,13 @@ class SAML2Client:
         )
 
         async def optional_user(
-            token: Annotated[str | None, Depends(cookie)] = None,
+            request: Request, token: Annotated[str | None, Depends(cookie)] = None
         ) -> SAMLUser | None:
-            return await self._load_session(token)
+            try:
+                return await self._load_session(token)
+            except StoreError as exc:
+                _log_failure(request, exc)
+                raise HTTPException(503, "Sessions are not available at the moment.") from exc
 
         async def require_user(
             user: Annotated[SAMLUser | None, Depends(optional_user)],
@@ -382,7 +389,7 @@ class SAML2Client:
             return await self._on_error(request, exc)
         if isinstance(exc, AuthnFailedError):
             raise HTTPException(403, "The identity provider did not sign you in.") from exc
-        if isinstance(exc, BackChannelError | MetadataError | ConfigurationError | StoreFullError):
+        if isinstance(exc, BackChannelError | MetadataError | ConfigurationError | StoreError):
             raise HTTPException(503, "Signing in is not possible at the moment.") from exc
         raise HTTPException(400, "The message was not accepted. Try signing in again.") from exc
 
@@ -436,6 +443,7 @@ class SAML2Client:
         browser = request.cookies.get(self._browser_cookie, "")
         if not _BROWSER_TOKEN.fullmatch(browser):
             browser = secrets.token_urlsafe(32)
+        old_token = request.cookies.get(self._session_cookie)
         pending = _PendingLogin(
             browser=_digest(browser),
             idp_entity_id=idp.entity_id,
@@ -446,6 +454,8 @@ class SAML2Client:
             else self._default_return_path,
             force_authn=force_authn,
             authn_contexts=contexts,
+            # The response is a cross-site POST, which doesn't have the session cookie.
+            previous_session=self._session_key(old_token) if old_token else None,
         )
         request_id = new_id()
         lifetime = _seconds(settings.login_lifetime)
@@ -535,7 +545,9 @@ class SAML2Client:
             msg = f"login {request_id!r} was completed by another response"
             raise ReplayError(msg)
         used = _key("used", idp.entity_id, login.assertion_id)
-        if not await self._store.add(used, b"1", _seconds(login.replay_until - now)):
+        # Another worker's clock may be behind by as much as the skew, and this one ahead.
+        margin = 2 * self.settings.clock_skew
+        if not await self._store.add(used, b"1", _seconds(login.replay_until - now + margin)):
             msg = f"assertion {login.assertion_id!r} was used before"
             raise ReplayError(msg)
         # A request that stalled until the record of an earlier use expired gets this far, so the
@@ -546,15 +558,20 @@ class SAML2Client:
         if await self._is_revoked(login.user):
             msg = "the identity provider logged the user out before the assertion arrived"
             raise ValidationError(msg)
+        return await self._create_session(request, login.user, pending)
+
+    async def _create_session(
+        self, request: Request, user: SAMLUser, pending: _PendingLogin | None
+    ) -> Response:
         if self._on_login is not None:
-            await self._on_login(request, login.user)
+            await self._on_login(request, user)
 
         # Only now, because the hook can take a while and must not lengthen the session.
-        lifetime = self._session_seconds(login.user, self._clock())
+        lifetime = self._session_seconds(user, self._clock())
+        if pending is not None and pending.previous_session is not None:
+            await self._store.pop(pending.previous_session)
         token = secrets.token_urlsafe(32)
-        await self._store.set(
-            self._session_key(token), login.user.model_dump_json().encode(), lifetime
-        )
+        await self._store.set(self._session_key(token), user.model_dump_json().encode(), lifetime)
         path = self._default_return_path if pending is None else pending.return_path
         response = RedirectResponse(path, status_code=303, headers=_NO_STORE)
         response.set_cookie(
@@ -655,7 +672,7 @@ class SAML2Client:
         lifetime = self.settings.session_lifetime
         if user.not_on_or_after is not None:
             # A provider clock that runs behind may have ended the session within the skew.
-            lifetime = min(lifetime, user.not_on_or_after + self.settings.clock_skew - now)
+            lifetime = min(lifetime, user.not_on_or_after - now + self.settings.clock_skew)
             if lifetime <= timedelta(0):
                 msg = "the provider's session ended while the login was being processed"
                 raise ValidationError(msg)
@@ -692,7 +709,7 @@ class SAML2Client:
 
         Logouts are recorded by time instead of deleting sessions. That also covers sessions that
         are being created at the same moment and assertions still on their way, which must be
-        refused too (Core 3.7.3.2).
+        refused too (Core 3.7.3.1).
         """
         if user.name_id is None:
             return False
@@ -946,7 +963,7 @@ class SAML2Client:
 
 def _log_failure(request: Request, exc: SAMLError) -> None:
     # Parts of the text can come from the sender, so line breaks must not reach the log.
-    reason = str(exc).encode("unicode_escape").decode()
+    reason = str(exc)[:_MAX_LOGGED].encode("unicode_escape").decode()
     logger.warning("%s on %s: %s", type(exc).__name__, request.url.path, reason)
 
 

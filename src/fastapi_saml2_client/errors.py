@@ -45,7 +45,11 @@ class ReplayError(ValidationError):
     """A single-use message or login attempt was presented more than once."""
 
 
-class StoreFullError(SAMLError):
+class StoreError(SAMLError):
+    """The store could not be reached or could not do what it was asked."""
+
+
+class StoreFullError(StoreError):
     """The in-memory store reached its limit and refused to forget live entries."""
 
 

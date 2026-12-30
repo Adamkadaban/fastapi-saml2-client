@@ -27,7 +27,12 @@ from fastapi_saml2_client.messages import (
     build_logout_request,
     build_logout_response,
 )
-from fastapi_saml2_client.metadata import RemoteMetadata, SPDescription, build_sp_metadata
+from fastapi_saml2_client.metadata import (
+    RemoteMetadata,
+    SPDescription,
+    StaticMetadata,
+    build_sp_metadata,
+)
 from fastapi_saml2_client.models import NameID
 from fastapi_saml2_client.signature import sign_element
 
@@ -85,7 +90,14 @@ class TestParsing:
 
     @pytest.mark.parametrize(
         "url",
-        ["javascript:alert(1)", "data:text/html,x", "/relative", "https:", "https://x/#fragment"],
+        [
+            "javascript:alert(1)",
+            "data:text/html,x",
+            "/relative",
+            "https:",
+            "https://x/#fragment",
+            "https://[bad",
+        ],
     )
     def test_dangerous_urls(self, idp, url):
         with pytest.raises(MetadataError, match="unacceptable endpoint"):
@@ -136,6 +148,15 @@ class Server:
             return httpx.Response(200, text=self.body)
         headers = {"location": "https://elsewhere.example"}
         return httpx.Response(self.status, text=self.body, headers=headers)
+
+
+async def test_static_metadata_expires(idp, clock):
+    data = idp.metadata(entity_attributes='validUntil="2026-03-01T12:30:00Z"')
+    source = StaticMetadata(parse(data), clock=clock)
+    assert await source.get()
+    clock.advance(minutes=30)
+    with pytest.raises(MetadataError, match="expired at"):
+        await source.get()
 
 
 class TestRemote:

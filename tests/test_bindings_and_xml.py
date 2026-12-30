@@ -103,6 +103,7 @@ class TestRedirect:
             ("SAMLRequest=%2F%2F%2F%2F", "DEFLATE"),
             (f"SAMLRequest={deflate(b'x' * (LIMIT + 1))}", "exceeds"),
             ("SAMLRequest=\u00e9", "not ASCII"),
+            ("SAMLRequest=x&other=" + "x" * 2 * LIMIT, "larger than"),
         ],
     )
     def test_malformed(self, query, error):

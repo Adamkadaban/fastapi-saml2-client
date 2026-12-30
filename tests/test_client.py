@@ -4,7 +4,7 @@ import asyncio
 import json
 import logging
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Annotated
 from urllib.parse import parse_qs, urlsplit
 
@@ -24,6 +24,7 @@ from fastapi_saml2_client import (
     SAML2Client,
     SAML2Settings,
     SAMLUser,
+    StoreError,
 )
 from fastapi_saml2_client.bindings import parse_redirect
 from fastapi_saml2_client.constants import NAMEID_PERSISTENT, NAMEID_TRANSIENT
@@ -411,7 +412,7 @@ class TestAttacksOnLogin:
 
             async def add(self, key, value, ttl):
                 if self.stall:
-                    clock.advance(minutes=11)
+                    clock.advance(minutes=13)
                 return await super().add(key, value, ttl)
 
         store = StallingStore(clock=lambda: clock().timestamp())
@@ -420,6 +421,20 @@ class TestAttacksOnLogin:
         assert (await app.finish(None, response=response)).status_code == 303
         store.stall = True
         assert (await app.finish(None, response=response)).status_code == 400
+
+    async def test_replay_at_a_worker_whose_clock_is_behind(self, make, clock):
+        """Unsolicited logins have nothing but the record of the assertion to stop it."""
+        app = make(allow_unsolicited=True)
+        skew = app.saml.settings.clock_skew
+        ends = clock() + timedelta(hours=1)
+        spec = app.spec(None, confirmation_expires=ends, not_on_or_after=ends)
+        data = form(app.idp.response(spec))
+        app.saml._clock = lambda: clock() + skew
+        assert (await app.browser.post("/saml/acs", data=data)).status_code == 303
+        app.saml._clock = lambda: clock() - skew
+        for _ in range(14):
+            assert (await app.browser.post("/saml/acs", data=data)).status_code == 400
+            clock.advance(minutes=1)
 
     async def test_login_csrf(self, app):
         """The attacker completes their own login in the victim's browser."""
@@ -479,6 +494,26 @@ class TestAttacksOnLogin:
         result = await second.browser.post("/other/acs", data=form(response))
         assert result.status_code == 400
 
+    @pytest.mark.parametrize("name", ["get", "set"])
+    async def test_store_outage(self, make, name, caplog):
+        app = make(hooks={"on_error": None})
+        await app.login()
+
+        async def fail(*_, **__):
+            msg = "connection to 10.0.0.7 refused"
+            raise StoreError(msg)
+
+        setattr(app.store, name, fail)
+        response = await app.browser.get("/maybe" if name == "get" else "/saml/login")
+        assert response.status_code == 503
+        assert "10.0.0.7" not in response.text
+        assert "10.0.0.7" in caplog.text
+
+    async def test_long_errors_are_cut_in_the_log(self, app, caplog):
+        headers = {"content-type": "x" * 50_000}
+        await app.browser.post("/saml/acs", content=b"", headers=headers)
+        assert len(caplog.records[-1].getMessage()) < 1500
+
     async def test_error_details_stay_in_the_log(self, app, caplog):
         with caplog.at_level(logging.WARNING):
             response = await app.finish(await app.start(), issuer="https://evil&#10;.example")
@@ -535,6 +570,14 @@ class TestSession:
         app.clock.advance(minutes=1)
         assert not await app.signed_in()
 
+    async def test_provider_that_never_ends_it(self, app):
+        """.NET writes the last day it can represent, and nothing can be added to that."""
+        never = datetime.max.replace(tzinfo=UTC)
+        await app.login(
+            session_not_on_or_after=never, not_on_or_after=never, confirmation_expires=never
+        )
+        assert await app.signed_in()
+
     async def test_provider_can_shorten_it(self, app):
         ends = app.clock() + timedelta(minutes=10)
         await app.login(session_not_on_or_after=ends)
@@ -575,6 +618,17 @@ class TestSession:
         keys = [key for kind in app.store._kinds.values() for key in kind]
         assert keys
         assert not any(token in key or "albert" in key for key in keys)
+
+    async def test_signing_in_again_replaces_it(self, app):
+        await app.login()
+        old = app.browser.cookies[SESSION]
+        # Browsers send the session cookie when the login starts, and not with the response.
+        request_id = await app.start()
+        app.browser.cookies.delete(SESSION)
+        await app.finish(request_id, assertion_id="_2")
+        assert await app.signed_in()
+        app.browser.cookies.set(SESSION, old, domain="app.example.edu")
+        assert not await app.signed_in()
 
     async def test_unreadable_session_means_signed_out(self, app):
         await app.login()
@@ -848,7 +902,7 @@ class TestLogoutFromProvider:
         assert await app.signed_in()
 
     async def test_assertion_that_arrives_after_the_logout(self, app):
-        """Core 3.7.3.2 requires refusing it."""
+        """Core 3.7.3.1 requires refusing it."""
         request_id = await app.start()
         late = app.idp.response(app.spec(request_id))
         app.clock.advance(seconds=5)
@@ -1003,6 +1057,7 @@ async def test_metadata_endpoint(make, sp_key):
     assert response.headers["content-type"] == "application/samlmetadata+xml"
     root = etree.fromstring(response.content)
     assert root.get("entityID") == f"{BASE}/saml/metadata"
+    assert root.get("cacheDuration") == "P1D"
     assert root.find("ds:Signature", NS) is not None
     role = root.find("md:SPSSODescriptor", NS)
     assert role.get("AuthnRequestsSigned") == role.get("WantAssertionsSigned") == "true"

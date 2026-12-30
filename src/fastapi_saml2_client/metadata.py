@@ -57,7 +57,10 @@ _LOOPBACK: Final = frozenset({"localhost", "127.0.0.1", "::1"})
 
 def is_loopback_http(url: str) -> bool:
     """Whether a URL uses plain HTTP to this machine, which is safe during development."""
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
     return parts.scheme == "http" and parts.hostname in _LOOPBACK
 
 
@@ -228,9 +231,12 @@ def _artifact_services(role: Element) -> tuple[tuple[int, str], ...]:
 
 def _checked_url(url: str) -> str:
     """Refuse schemes such as ``javascript:``, since these URLs end up in redirects and forms."""
-    parts = urlsplit(url)
+    msg = f"the metadata contains an unacceptable endpoint URL: {url!r}"
+    try:
+        parts = urlsplit(url)
+    except ValueError as exc:
+        raise MetadataError(msg) from exc
     if parts.scheme not in {"https", "http"} or not parts.netloc or parts.fragment:
-        msg = f"the metadata contains an unacceptable endpoint URL: {url!r}"
         raise MetadataError(msg)
     return url
 
@@ -411,7 +417,8 @@ def build_sp_metadata(sp: SPDescription, *, sign_with: KeyPair | None = None) ->
     """Build the EntityDescriptor to register with an identity provider."""
     root = etree.Element(
         qname("md", "EntityDescriptor"),
-        {"ID": new_id(), "entityID": sp.entity_id},
+        # Metadata 2.3.2 requires a lifetime.
+        {"ID": new_id(), "entityID": sp.entity_id, "cacheDuration": "P1D"},
         {"md": NSMAP["md"], "ds": NSMAP["ds"]},
     )
     role = _add(

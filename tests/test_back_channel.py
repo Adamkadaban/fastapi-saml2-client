@@ -298,6 +298,7 @@ class TestArtifact:
         [
             SERVICE.replace("https:", "http:"),
             SERVICE.replace("https:", "file:"),
+            SERVICE.replace(RESOLVER, "http://[bad"),
             SERVICE.replace('index="7"', ""),
             SERVICE.replace('"7"', '"-1"'),
             SERVICE.replace(SOAP, "urn:x"),

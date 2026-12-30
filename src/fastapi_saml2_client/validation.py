@@ -306,7 +306,8 @@ def _check_age(issued_at: datetime, policy: ReceiverPolicy, now: datetime) -> No
 
 
 def _expired(deadline: datetime, policy: ReceiverPolicy, now: datetime) -> bool:
-    return now >= deadline + policy.clock_skew
+    # Some providers use the last day of the year 9999, and nothing can be added to that.
+    return now - policy.clock_skew >= deadline
 
 
 def _confirm_bearer(

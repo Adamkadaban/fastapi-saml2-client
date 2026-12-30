@@ -137,7 +137,8 @@ their errata. These parts are missing:
 
 - The PAOS and SimpleSign bindings
 - Sending requests by artifact. Only responses can come that way.
-- Responses with more than one assertion
+- Responses with more than one assertion, or with more than one `AuthnStatement` in it
+- Provider metadata that has bare keys and no certificates
 - Encryption to ECDSA keys, which can only sign
 - SHA-1 signatures and RSA 1.5 key transport, which are refused on purpose
 

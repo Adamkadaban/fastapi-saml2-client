@@ -32,6 +32,8 @@ If fetching fails, the last copy is used until it expires. If a signature doesn'
 fetched again right away, at most once a minute. Every failure is logged as a warning, so watch for those: without a
 `validUntil`, the old keys stay trusted until fetching works again.
 
+Redirects aren't followed, so use the final address.
+
 If the provider's entity ID changes, the new metadata is refused until you restart the application.
 
 ## Requests

@@ -13,7 +13,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from redis.asyncio import Redis
 
-from fastapi_saml2_client import MemoryStore, RedisStore, StoreFullError
+from fastapi_saml2_client import MemoryStore, RedisStore, StoreError, StoreFullError
 
 
 @pytest.fixture(params=["memory", "redis", "redis-text"])
@@ -28,6 +28,20 @@ async def store(request):
     )
     yield RedisStore(redis, prefix=f"test-{uuid.uuid4()}:")
     await redis.aclose()
+
+
+async def test_redis_failures_are_ours():
+    redis = FakeAsyncRedis(connected=False)
+    store = RedisStore(redis)
+    for call in (
+        store.get("a"),
+        store.set("a", b"1", 1),
+        store.add("a", b"1", 1),
+        store.pop("a"),
+        store.set_max("a", 1, 1),
+    ):
+        with pytest.raises(StoreError, match="Redis failed: ConnectionError"):
+            await call
 
 
 async def test_values(store):

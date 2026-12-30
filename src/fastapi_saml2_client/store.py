@@ -1,10 +1,11 @@
 """Shared short-lived state: logins in progress, sessions, used messages and logouts."""
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Final, Protocol
 
-from .errors import StoreFullError
+from .errors import StoreError, StoreFullError
 
 if TYPE_CHECKING:
     from redis.asyncio import Redis
@@ -16,7 +17,8 @@ class Store(Protocol):
     """Key-value storage with expiry.
 
     ``add``, ``pop`` and ``set_max`` must be atomic across every process that shares the store.
-    Replay protection depends on it.
+    Replay protection depends on it. Failures should raise :class:`StoreError`, which users see as a
+    503 response.
     """
 
     async def get(self, key: str) -> bytes | None:
@@ -126,23 +128,40 @@ class RedisStore:
 
     async def get(self, key: str) -> bytes | None:
         """Return a live value or None."""
-        return _as_bytes(await self._redis.get(self._prefix + key))
+        with _redis_errors():
+            return _as_bytes(await self._redis.get(self._prefix + key))
 
     async def set(self, key: str, value: bytes, ttl: int) -> None:
         """Store a value for ``ttl`` seconds, replacing any previous one."""
-        await self._redis.set(self._prefix + key, value, ex=ttl)
+        with _redis_errors():
+            await self._redis.set(self._prefix + key, value, ex=ttl)
 
     async def add(self, key: str, value: bytes, ttl: int) -> bool:
         """Store a value only if the key is unused. Returns whether it was stored."""
-        return bool(await self._redis.set(self._prefix + key, value, ex=ttl, nx=True))
+        with _redis_errors():
+            return bool(await self._redis.set(self._prefix + key, value, ex=ttl, nx=True))
 
     async def pop(self, key: str) -> bytes | None:
         """Remove a value and return it."""
-        return _as_bytes(await self._redis.getdel(self._prefix + key))
+        with _redis_errors():
+            return _as_bytes(await self._redis.getdel(self._prefix + key))
 
     async def set_max(self, key: str, value: int, ttl: int) -> None:
         """Store a non-negative integer unless a larger or equal one is already there."""
-        await self._redis.eval(self._SET_MAX, 1, self._prefix + key, str(value), str(ttl))
+        with _redis_errors():
+            await self._redis.eval(self._SET_MAX, 1, self._prefix + key, str(value), str(ttl))
+
+
+@contextmanager
+def _redis_errors() -> Generator[None]:
+    # Imported here because redis is an optional dependency.
+    from redis.exceptions import RedisError  # noqa: PLC0415
+
+    try:
+        yield
+    except RedisError as exc:
+        msg = f"Redis failed: {type(exc).__name__}: {exc}"
+        raise StoreError(msg) from exc
 
 
 def _as_bytes(value: bytes | str | None) -> bytes | None:

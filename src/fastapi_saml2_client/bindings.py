@@ -10,6 +10,7 @@ from typing import Final, Literal
 from urllib.parse import parse_qsl, quote, unquote_plus
 
 from cryptography import x509
+from cryptography.exceptions import UnsupportedAlgorithm
 
 from .errors import (
     ConfigurationError,
@@ -66,7 +67,7 @@ class InboundMessage:
             try:
                 key = check_public_key(certificate.public_key())
                 verify_bytes(key, self.signature_algorithm, self.signed_query, self.signature)
-            except (SignatureError, ConfigurationError) as exc:
+            except (SignatureError, ConfigurationError, UnsupportedAlgorithm, ValueError) as exc:
                 failures.append(str(exc))
             else:
                 return True
@@ -139,6 +140,9 @@ def parse_redirect(query: bytes, *, max_bytes: int) -> InboundMessage:
     The signature covers the exact octets the sender produced, so the still-encoded values are
     kept. Decoding and re-encoding them would break valid signatures.
     """
+    if len(query) > 2 * max_bytes:
+        msg = f"the query string is larger than {2 * max_bytes} bytes"
+        raise MalformedMessageError(msg)
     raw: dict[str, str] = {}
     try:
         pairs = [pair.partition("=") for pair in query.decode("ascii").split("&")]

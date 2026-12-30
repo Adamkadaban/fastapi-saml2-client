@@ -68,8 +68,8 @@ class SAML2Settings(BaseModel):
     idp_metadata_certificates: tuple[x509.Certificate, ...] = ()
     """If set, metadata must be signed by one of these, as federations like InCommon do."""
 
-    metadata_refresh_interval: timedelta = Field(timedelta(hours=1), gt=timedelta(0))
-    max_metadata_bytes: int = Field(5 * 1024 * 1024, gt=0)
+    metadata_refresh_interval: timedelta = Field(default=timedelta(hours=1), gt=timedelta(0))
+    max_metadata_bytes: int = Field(default=5 * 1024 * 1024, gt=0)
 
     require_signed_assertions: bool = True
     """Require a signature on the assertion itself, not only on the response around it."""
@@ -120,17 +120,19 @@ class SAML2Settings(BaseModel):
     force_authn: bool = False
     """Make users authenticate again even if they have a session at the identity provider."""
 
-    clock_skew: timedelta = Field(timedelta(seconds=60), ge=timedelta(0), le=timedelta(minutes=5))
-    max_message_age: timedelta = Field(timedelta(minutes=10), gt=timedelta(0))
-    max_message_bytes: int = Field(256 * 1024, gt=0)
+    clock_skew: timedelta = Field(
+        default=timedelta(seconds=60), ge=timedelta(0), le=timedelta(minutes=5)
+    )
+    max_message_age: timedelta = Field(default=timedelta(minutes=10), gt=timedelta(0))
+    max_message_bytes: int = Field(default=256 * 1024, gt=0)
 
-    login_lifetime: timedelta = Field(timedelta(minutes=15), ge=timedelta(minutes=1))
+    login_lifetime: timedelta = Field(default=timedelta(minutes=15), ge=timedelta(minutes=1))
     """How long a user may take to sign in at the identity provider."""
 
-    session_lifetime: timedelta = Field(timedelta(hours=8), ge=timedelta(seconds=1))
+    session_lifetime: timedelta = Field(default=timedelta(hours=8), ge=timedelta(seconds=1))
     """Longest possible session. The identity provider can shorten it."""
 
-    cookie_name: str | None = Field(None, pattern=r"^[A-Za-z0-9_-]+$")
+    cookie_name: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]+$")
     """Start of the cookie names. Defaults to one that is derived from ``prefix``, so that several
     clients in one application do not overwrite each other's cookies."""
 
