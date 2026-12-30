@@ -137,7 +137,8 @@ jobs:
           persist-credentials: false
       - run: python3 formal/check.py
 
-  # Nothing else is installed or run here, since these are the packages that get released.
+  # Nothing else is installed or run here, since these are the packages that get released. Being offline proves that
+  # the build backend is the one inside uv. Any Python will do, because it doesn't affect the result.
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -153,7 +154,7 @@ jobs:
         with:
           version: ${{ env.BUILD_UV_VERSION }}
           enable-cache: false
-      - run: uv build --offline
+      - run: uv build --offline --python ">=3.11"
       - id: hash
         working-directory: dist
         run: |
@@ -182,7 +183,7 @@ jobs:
         with:
           version: ${{ env.BUILD_UV_VERSION }}
           enable-cache: false
-      - run: uv build --offline
+      - run: uv build --offline --python ">=3.11"
       - name: Check that the packages are identical
         working-directory: dist
         env:
