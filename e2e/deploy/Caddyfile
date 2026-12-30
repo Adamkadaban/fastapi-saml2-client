@@ -1,0 +1,17 @@
+{$KEYCLOAK_HOST} {
+	reverse_proxy keycloak:8080
+}
+
+{$APP_HOST} {
+	reverse_proxy app:8000
+}
+
+{$SHIBBOLETH_HOST} {
+	reverse_proxy https://shibboleth:443 {
+		transport http {
+			# The container serves its own self-signed certificate on the private network.
+			tls_insecure_skip_verify
+		}
+		header_up Host {host}
+	}
+}

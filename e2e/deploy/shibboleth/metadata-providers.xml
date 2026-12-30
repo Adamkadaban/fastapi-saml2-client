@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Loads the service providers from the metadata that the test application publishes. -->
+<MetadataProvider id="ShibbolethMetadata" xsi:type="ChainingMetadataProvider"
+    xmlns="urn:mace:shibboleth:2.0:metadata" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xsi:schemaLocation="urn:mace:shibboleth:2.0:metadata http://shibboleth.net/schema/idp/shibboleth-metadata.xsd">
+  <MetadataProvider id="basic" xsi:type="FileBackedHTTPMetadataProvider"
+      backingFile="%{idp.home}/metadata/basic.xml" failFastInitialization="false"
+      minRefreshDelay="PT10S" maxRefreshDelay="PT30S"
+      metadataURL="https://@APP@/basic/saml/metadata"/>
+  <MetadataProvider id="strict" xsi:type="FileBackedHTTPMetadataProvider"
+      backingFile="%{idp.home}/metadata/strict.xml" failFastInitialization="false"
+      minRefreshDelay="PT10S" maxRefreshDelay="PT30S"
+      metadataURL="https://@APP@/strict/saml/metadata"/>
+  <MetadataProvider id="reauth" xsi:type="FileBackedHTTPMetadataProvider"
+      backingFile="%{idp.home}/metadata/reauth.xml" failFastInitialization="false"
+      minRefreshDelay="PT10S" maxRefreshDelay="PT30S"
+      metadataURL="https://@APP@/reauth/saml/metadata"/>
+</MetadataProvider>

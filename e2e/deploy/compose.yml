@@ -1,0 +1,51 @@
+# Keycloak, the test application and TLS on one machine. See README.md in the parent directory.
+services:
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment: [KEYCLOAK_HOST, APP_HOST, SHIBBOLETH_HOST]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy:/data
+    networks:
+      default:
+        # Lets the containers reach each other by public name even if a firewall blocks the way out.
+        aliases: ["${KEYCLOAK_HOST}", "${APP_HOST}", "${SHIBBOLETH_HOST}"]
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.4
+    restart: unless-stopped
+    command: start --http-enabled=true --proxy-headers=xforwarded
+    environment:
+      KC_HOSTNAME: https://${KEYCLOAK_HOST}
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?}
+    volumes:
+      - keycloak:/opt/keycloak/data
+
+  shibboleth:
+    profiles: [shibboleth]
+    build:
+      context: shibboleth
+      args:
+        SHIBBOLETH_HOST: ${SHIBBOLETH_HOST}
+        APP_HOST: ${APP_HOST}
+        TEST_PASSWORD: correct horse battery staple
+    restart: unless-stopped
+
+  app:
+    build:
+      context: ../..
+      dockerfile: e2e/deploy/Dockerfile
+    restart: unless-stopped
+    environment:
+      APP_URL: https://${APP_HOST}
+      METADATA_URL: ${METADATA_URL:-https://${KEYCLOAK_HOST}/realms/e2e/protocol/saml/descriptor}
+    volumes:
+      - keys:/keys
+
+volumes:
+  caddy:
+  keycloak:
+  keys:
