@@ -85,8 +85,8 @@ def sign_bytes(key: PrivateKey, algorithm: str, data: bytes) -> bytes:
         digest = _RSA_PSS[algorithm]()
         return key.sign(data, _pss(digest), digest)
     if isinstance(key, ec.EllipticCurvePrivateKey) and algorithm in _ECDSA:
-        # The specification leaves the encoding open. Java, and with it Shibboleth and Keycloak,
-        # only knows this one.
+        # The specification leaves the encoding open. Java, and with it Shibboleth, only knows this
+        # one.
         return key.sign(data, ec.ECDSA(_ECDSA[algorithm]()))
     if isinstance(key, MLDSAPrivateKey) and isinstance(key, _ML_DSA.get(algorithm, ())):
         return key.sign(data)

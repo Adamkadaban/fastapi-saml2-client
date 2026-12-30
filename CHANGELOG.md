@@ -7,10 +7,10 @@ This project follows [Semantic Versioning](https://semver.org). Until 1.0, minor
 Post-quantum signatures with ML-DSA, for your keys and the provider's. They were tested against libxmlsec 1.3.14 in both
 directions. No provider that we know of supports them for SAML yet, and the names of the algorithms can still change.
 
-The rest are fixes from comparing this library with the known vulnerabilities and bugs of 16 others. None of the vulnerabilities
-worked here, and the most important ones are tests now.
+The rest are fixes from comparing this library with the known vulnerabilities and bugs of 16 others. None of the
+vulnerabilities worked here, and the most important ones are tests now.
 
-- Redirects signed with an ECDSA key work with Shibboleth, Keycloak and other Java software. Both encodings are accepted.
+- Redirects signed with an ECDSA key work with Shibboleth and other Java software. Both encodings are accepted.
 - Encrypted assertions, names and attributes can use namespaces that are declared outside of them.
 - A signed assertion inside a signed response can do the same.
 - `NameID` values are no longer trimmed, because "admin " and "admin" can be different users at the provider.

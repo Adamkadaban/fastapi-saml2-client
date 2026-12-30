@@ -168,6 +168,8 @@ Keycloak, Shibboleth, Entra ID, Okta and AD FS have been tested. The part about 
 Importing the metadata as a client is enough. Leave "Sign documents" on, because Keycloak doesn't sign logout messages
 without it and they get refused. It sends no attributes such as email until you add mappers for them.
 
+Your key has to be RSA, because Keycloak 26.8 refuses everything that is signed with ECDSA.
+
 Turn "Front channel logout" off if an administrator should be able to end sessions in your application. Keycloak only
 contacts it directly then.
 
