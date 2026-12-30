@@ -111,6 +111,11 @@ class LogoutResponse:
         """Whether the provider ended the session everywhere."""
         return self.status == (STATUS_SUCCESS,)
 
+    @property
+    def provider_session_ended(self) -> bool:
+        """Whether the provider ended its own session, if not everywhere (Core 3.7.3.2)."""
+        return self.status[0] == STATUS_SUCCESS
+
 
 def peek_in_response_to(message: InboundMessage, *, max_bytes: int) -> str | None:
     """Read which request a response claims to answer, before anything is verified.

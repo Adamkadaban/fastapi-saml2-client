@@ -638,6 +638,15 @@ class TestSession:
 
 
 class TestLogout:
+    async def answer(self, app, started, **status) -> httpx.Response:
+        """Let the provider answer a logout that the application started."""
+        query = urlsplit(started.headers["location"]).query
+        request = etree.fromstring(parse_redirect(query.encode(), max_bytes=100_000).xml)
+        answer = app.idp.logout_response(
+            now=app.clock(), in_response_to=request.get("ID"), **status
+        )
+        return await app.browser.get(f"/saml/slo?{app.idp.redirect_query('SAMLResponse', answer)}")
+
     async def test_started_here(self, app, sp_key):
         await app.login(name_id_attributes='SPProvidedID="ours"')
         token = app.browser.cookies[SESSION]
@@ -666,27 +675,40 @@ class TestLogout:
         assert (done.status_code, done.headers["location"]) == (303, "/")
         assert (await app.browser.get(url)).status_code == 400
 
+    async def test_provider_whose_clock_is_ahead(self, app):
+        other = app.new_browser()
+        await app.login()
+        app.clock.advance(seconds=30)
+        await app.login(browser=other, assertion_id="_2")
+        app.clock.advance(seconds=-20)
+        await self.answer(app, await app.browser.post("/saml/logout"))
+        assert not await app.signed_in(other)
+
+    async def test_state_from_the_previous_version(self, app):
+        """Logins and logouts that are in progress during an update have to finish."""
+        request_id = await app.start()
+        [login] = app.store._kinds["login"].items()
+        old = json.loads(login[1][0])
+        del old["previous_session"]
+        await app.store.set(login[0], json.dumps(old).encode(), 900)
+        assert (await app.finish(request_id)).status_code == 303
+
+        started = await app.browser.post("/saml/logout")
+        [key] = app.store._kinds["logout"]
+        await app.store.set(key, b"1", 300)
+        assert (await self.answer(app, started)).status_code == 303
+
     async def test_signing_in_again_right_away(self, app):
         """Without an index, the new session could not be told apart from the one that ended."""
         await app.login(session_index=None)
-        started = await app.browser.post("/saml/logout")
-        query = urlsplit(started.headers["location"]).query
-        request = etree.fromstring(parse_redirect(query.encode(), max_bytes=100_000).xml)
-        answer = app.idp.logout_response(now=app.clock(), in_response_to=request.get("ID"))
-        await app.browser.get(f"/saml/slo?{app.idp.redirect_query('SAMLResponse', answer)}")
+        await self.answer(app, await app.browser.post("/saml/logout"))
         await app.login(session_index=None, assertion_id="_2")
         assert await app.signed_in()
 
     async def test_incomplete_logout_is_logged(self, app, caplog):
         await app.login()
         started = await app.browser.post("/saml/logout")
-        query = urlsplit(started.headers["location"]).query
-        request = etree.fromstring(parse_redirect(query.encode(), max_bytes=100_000).xml)
-        answer = app.idp.logout_response(
-            now=app.clock(), in_response_to=request.get("ID"), status="urn:partial"
-        )
-        url = f"/saml/slo?{app.idp.redirect_query('SAMLResponse', answer)}"
-        assert (await app.browser.get(url)).status_code == 303
+        assert (await self.answer(app, started, status="urn:partial")).status_code == 303
         assert "urn:partial" in caplog.text
 
     async def test_post_only_provider(self, make, idp):
@@ -730,8 +752,17 @@ class TestLogout:
         response = await app.new_browser().post("/saml/logout")
         assert "set-cookie" not in response.headers
 
-    @pytest.mark.parametrize("complete", [True, False])
-    async def test_nothing_from_the_ended_session_goes_on(self, app, complete):
+    @pytest.mark.parametrize(
+        ("status", "ended"),
+        [
+            ({}, True),
+            # Core 3.7.3.2: another application failed, but the provider's session is over.
+            ({"detail": "urn:oasis:names:tc:SAML:2.0:status:PartialLogout"}, True),
+            ({"status": "urn:oasis:names:tc:SAML:2.0:status:Responder"}, False),
+        ],
+        ids=["complete", "partial", "failed"],
+    )
+    async def test_nothing_from_the_ended_session_goes_on(self, app, status, ended):
         """Two of our sessions, and one assertion on its way, came from the provider's session."""
         other, late = app.new_browser(), app.new_browser()
         await app.login()
@@ -741,19 +772,9 @@ class TestLogout:
         unrelated = app.new_browser()
         await app.login(browser=unrelated, session_index="session-2", assertion_id="_4")
 
-        started = await app.browser.post("/saml/logout")
-        query = urlsplit(started.headers["location"]).query
-        request = etree.fromstring(parse_redirect(query.encode(), max_bytes=100_000).xml)
-        answer = app.idp.logout_response(
-            now=app.clock(),
-            in_response_to=request.get("ID"),
-            **({} if complete else {"status": "urn:partial"}),
-        )
-        await app.browser.get(f"/saml/slo?{app.idp.redirect_query('SAMLResponse', answer)}")
-        assert await app.signed_in(other) is not complete
-        assert (await app.finish(request_id, late, response)).status_code == (
-            400 if complete else 303
-        )
+        await self.answer(app, await app.browser.post("/saml/logout"), **status)
+        assert await app.signed_in(other) is not ended
+        assert (await app.finish(request_id, late, response)).status_code == (400 if ended else 303)
         assert await app.signed_in(unrelated)
 
     async def test_get_does_not_log_out(self, app):

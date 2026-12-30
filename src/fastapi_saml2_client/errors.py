@@ -4,6 +4,15 @@ Messages say exactly what was wrong and are meant for logs. The FastAPI layer ne
 the browser, because they can help an attacker refine a forged message.
 """
 
+from typing import Final
+
+_MAX_LOGGED: Final = 1000
+
+
+def for_log(error: Exception) -> str:
+    """Return an error's text for a log. Parts of it can come from an attacker."""
+    return str(error)[:_MAX_LOGGED].encode("unicode_escape").decode()
+
 
 class SAMLError(Exception):
     """Base class for every error raised by this library."""

@@ -14,12 +14,12 @@ Security:
   ID is refused now. Set `idp_entity_id` for each of them, because this can't be noticed when the application starts.
 - With several clients on one store, a logout could be forgotten too early at one of them, or caused by the provider of
   another.
-- After a single logout that starts here, other sessions that came from the same one at the provider end too.
+- After a single logout that starts here, other sessions with the same `SessionIndex` end too.
 - Another site could sign a user out.
 - `base_url` with `HTTPS` in capital letters turned off secure cookies.
 - A slow `on_login` lengthened sessions beyond what the provider allows.
-- Switching a client to another provider ends the sessions from the previous one.
-- Signing in again ends the session it replaces.
+- Changing `idp_entity_id` or `idp_metadata_url` ends the sessions from the previous provider.
+- Signing in again ends the session that the browser had when it started.
 - With `allow_unsolicited` and several servers whose clocks differ, an assertion could be used twice.
 - The provider's metadata can no longer send artifact requests to plain HTTP on the server itself, except in development.
 
@@ -28,7 +28,8 @@ Also fixed:
 - Failed metadata downloads are logged, and metadata that expired during the download no longer replaces a good copy.
 - A `cacheDuration` below one second counts as the shortest one.
 - Dates in the year 9999, unreadable URLs in metadata and unusual keys no longer cause a server error.
-- If Redis fails, users get a 503 response and `on_error` is called. Your own store can raise `StoreError` for that.
+- If Redis fails, users get a 503 response, and the SAML endpoints call `on_error`. Your own store can raise `StoreError`
+  for that.
 - The metadata has a `cacheDuration`, which the specification requires.
 - Type checkers other than ty accept `SAML2Settings` without the optional arguments.
 - Long redirect queries are refused before they are decoded, and long errors are shortened in the log.

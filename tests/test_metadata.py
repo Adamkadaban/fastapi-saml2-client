@@ -97,6 +97,8 @@ class TestParsing:
             "https:",
             "https://x/#fragment",
             "https://[bad",
+            "https://x:abc/",
+            "https://x/\u0142",
         ],
     )
     def test_dangerous_urls(self, idp, url):
@@ -204,6 +206,11 @@ class TestRemote:
         clock.advance(hours=1)
         await source.get()
         assert "could not refresh metadata" in caplog.text
+        server.status = 200
+        server.body = f"<{'x' * 5000}/>"
+        clock.advance(minutes=1)
+        await source.get()
+        assert len(caplog.records[-1].getMessage()) < 1500
 
     async def test_provider_cannot_take_another_name(self, server, source, clock, idp):
         """Applications with several providers tell their users apart by the entity ID."""

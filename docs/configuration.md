@@ -34,7 +34,8 @@ fetched again right away, at most once a minute. Every failure is logged as a wa
 
 Redirects aren't followed, so use the final address.
 
-If the provider's entity ID changes, the new metadata is refused until you restart the application.
+If the provider's entity ID changes, the new metadata is refused until you restart the application. Set
+`idp_entity_id` to the new one then, which also ends the sessions from before.
 
 ## Requests
 

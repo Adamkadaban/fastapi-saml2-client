@@ -311,6 +311,11 @@ class TestArtifact:
         app = App(idp, sp_key, clock, metadata=idp.metadata(artifact=service))
         await app.login()
 
+    async def test_unreadable_address(self, make, idp):
+        service = SERVICE.replace(RESOLVER, "https://idp.example.edu:abc/x")
+        app = make(metadata=idp.metadata(artifact=service))
+        assert (await log_in(app)).status_code == 503
+
     async def test_metadata_cannot_point_at_this_machine(self, make, idp):
         service = SERVICE.replace(RESOLVER, "http://127.0.0.1:8080/internal")
         app = make(metadata=idp.metadata(artifact=service))

@@ -42,6 +42,7 @@ from .errors import (
     StoreError,
     UntrustedSignatureError,
     ValidationError,
+    for_log,
 )
 from .http import exchange
 from .messages import (
@@ -92,7 +93,6 @@ _BROWSER_TOKEN: Final = re.compile(r"[A-Za-z0-9_-]{43}")
 _ALL_SESSIONS: Final = "all"
 _ANY_SESSION: Final = "any"
 _LOGOUT_LIFETIME: Final = timedelta(minutes=5)
-_MAX_LOGGED: Final = 1000
 
 
 class _PendingLogin(pydantic.BaseModel):
@@ -105,7 +105,7 @@ class _PendingLogin(pydantic.BaseModel):
     return_path: str
     force_authn: bool
     authn_contexts: tuple[str, ...]
-    previous_session: str | None
+    previous_session: str | None = None
     """Key of the session that the new one replaces."""
 
 
@@ -161,8 +161,9 @@ class SAML2Client:
             store: Where to keep state. The default works only for a single process.
             on_login: Called with the user before the session is created, for example to update a
                 database. Raise ``HTTPException`` to refuse the login.
-            on_error: Turns an error into a response. The default raises ``HTTPException`` with a
-                generic message. The exception's own text is for logs, not for users.
+            on_error: Turns an error at one of the SAML endpoints into a response. The default
+                raises ``HTTPException`` with a generic message. The exception's own text is for
+                logs, not for users.
             http_client: Client for fetching metadata and resolving artifacts, for example to go
                 through a proxy or to present a TLS client certificate.
             metadata_source: Replaces the metadata settings with a custom source.
@@ -860,16 +861,21 @@ class SAML2Client:
         if stored is None:
             msg = f"logout {answer.in_response_to!r} is unknown, expired or already complete"
             raise ReplayError(msg)
-        pending = _PendingLogout.model_validate_json(stored)
         if not answer.succeeded:
             logger.warning("Single logout was incomplete: %s", " / ".join(answer.status))
-        elif pending.session_index is not None:
-            # The provider's session is over, so nothing else that came from it may go on here.
+        try:
+            pending = _PendingLogout.model_validate_json(stored)
+        except pydantic.ValidationError:
+            # Written by an incompatible version of this library.
+            return self._logged_out()
+        if answer.provider_session_ended and pending.session_index is not None:
+            # Nothing else that came from the provider's session may go on here. Its clock may be
+            # ahead, and a session that starts later has another index.
             await self._revoke(
                 pending.idp_entity_id,
                 pending.name_id,
                 (pending.session_index,),
-                pending.issued_at,
+                pending.issued_at + _seconds(self.settings.clock_skew),
             )
         return self._logged_out()
 
@@ -965,9 +971,7 @@ class SAML2Client:
 
 
 def _log_failure(request: Request, exc: SAMLError) -> None:
-    # Parts of the text can come from the sender, so line breaks must not reach the log.
-    reason = str(exc)[:_MAX_LOGGED].encode("unicode_escape").decode()
-    logger.warning("%s on %s: %s", type(exc).__name__, request.url.path, reason)
+    logger.warning("%s on %s: %s", type(exc).__name__, request.url.path, for_log(exc))
 
 
 def _digest(value: str) -> str:

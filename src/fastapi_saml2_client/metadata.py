@@ -27,7 +27,7 @@ from .constants import (
     NSMAP,
 )
 from .encryption import supported_encryption_methods
-from .errors import BackChannelError, ConfigurationError, MetadataError, SAMLError
+from .errors import BackChannelError, ConfigurationError, MetadataError, SAMLError, for_log
 from .http import exchange
 from .keys import KeyPair
 from .signature import sign_element, verify_element
@@ -234,9 +234,15 @@ def _checked_url(url: str) -> str:
     msg = f"the metadata contains an unacceptable endpoint URL: {url!r}"
     try:
         parts = urlsplit(url)
+        _ = parts.port  # raises for anything but a number
     except ValueError as exc:
         raise MetadataError(msg) from exc
-    if parts.scheme not in {"https", "http"} or not parts.netloc or parts.fragment:
+    if (
+        parts.scheme not in {"https", "http"}
+        or not parts.netloc
+        or parts.fragment
+        or not url.isascii()
+    ):
         raise MetadataError(msg)
     return url
 
@@ -342,7 +348,7 @@ class RemoteMetadata:
         except (BackChannelError, MetadataError) as exc:
             error = MetadataError(f"could not refresh metadata from {self._url}: {exc}")
             error.__cause__ = exc
-            logger.warning("%s", str(error).encode("unicode_escape").decode())
+            logger.warning("%s", for_log(error))
             self.last_error = error
             self._refresh_at = now + _MIN_INTERVAL
             return

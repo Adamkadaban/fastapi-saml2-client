@@ -330,12 +330,21 @@ class FakeIdP:
             "</samlp:LogoutRequest>"
         )
 
-    def logout_response(self, *, now: datetime, in_response_to: str, status: str = SUCCESS) -> str:
+    def logout_response(
+        self,
+        *,
+        now: datetime,
+        in_response_to: str,
+        status: str = SUCCESS,
+        detail: str | None = None,
+    ) -> str:
+        nested = f'<samlp:StatusCode Value="{detail}"/>' if detail else ""
         return (
             f'<samlp:LogoutResponse {XMLNS} ID="_answer" Version="2.0" '
             f'IssueInstant="{stamp(now)}" Destination="{SLO_URL}" InResponseTo="{in_response_to}">'
             f"<saml:Issuer>{self.entity_id}</saml:Issuer><samlp:Status>"
-            f'<samlp:StatusCode Value="{status}"/></samlp:Status></samlp:LogoutResponse>'
+            f'<samlp:StatusCode Value="{status}">{nested}</samlp:StatusCode></samlp:Status>'
+            "</samlp:LogoutResponse>"
         )
 
     def redirect_query(
