@@ -1,0 +1,117 @@
+# Configuration
+
+All settings are arguments of `SAML2Settings`. Only `base_url` and one of `idp_metadata_url` and `idp_metadata_xml` are
+required.
+
+## Your application
+
+| Setting | Default | |
+|---|---|---|
+| `base_url` | | Public address of the application, including a path if it's served below one. `http` only works for localhost. |
+| `prefix` | `/saml` | Path of the SAML endpoints. |
+| `entity_id` | metadata URL | Name of your application at the identity provider. |
+| `keys` | none | `KeyPair` objects. The first one signs, and all of them can decrypt. |
+| `default_return_path` | `base_url` | Where people go after signing in if they didn't ask for a page. |
+| `post_logout_path` | `base_url` | Where people go after signing out. |
+| `session_lifetime` | 8 hours | Longest possible session. The identity provider can shorten it. |
+| `login_lifetime` | 15 minutes | How long someone can take to sign in at the identity provider. |
+| `cookie_name` | from `prefix` | Start of the cookie names. |
+
+## The identity provider
+
+| Setting | Default | |
+|---|---|---|
+| `idp_metadata_url` | | Where to fetch the metadata. |
+| `idp_metadata_xml` | | The metadata itself, instead of a URL. |
+| `idp_entity_id` | | Which provider to use if the metadata has several. |
+| `idp_metadata_certificates` | none | Require the metadata to be signed by one of these certificates. |
+| `metadata_refresh_interval` | 1 hour | How often to fetch it again. A shorter `cacheDuration` or `validUntil` wins. |
+| `max_metadata_bytes` | 5 MiB | |
+
+If fetching fails, the last copy is used until it expires. If a signature doesn't match any known key, the metadata is
+fetched again right away, at most once a minute.
+
+## Requests
+
+| Setting | Default | |
+|---|---|---|
+| `sign_authn_requests` | if there is a key | |
+| `authn_request_binding` | redirect if supported | `"redirect"` or `"post"`. |
+| `name_id_format` | provider's choice | Kind of identifier to ask for. |
+| `authn_contexts` | none | Acceptable ways to sign in, such as multi-factor. Responses are checked too. |
+| `force_authn` | `False` | Make people sign in again even if they have a session at the identity provider. |
+
+## Responses
+
+| Setting | Default | |
+|---|---|---|
+| `require_signed_assertions` | `True` | If off, a signature on the response around the assertion is enough. |
+| `require_signed_responses` | `False` | |
+| `require_encrypted_assertions` | `False` | Encrypted assertions are always accepted if you have an RSA key. |
+| `allow_cbc_encryption` | `False` | Accept AES-CBC in addition to AES-GCM. |
+| `publish_encryption_keys` | `True` | Offer your RSA keys for encryption. |
+| `allow_unsolicited` | `False` | Accept logins that start at the identity provider. See [security.md](security.md). |
+| `clock_skew` | 60 seconds | |
+| `max_message_age` | 10 minutes | |
+| `max_message_bytes` | 256 KiB | |
+
+## Your metadata
+
+`display_name`, `organization`, `contacts` and `requested_attributes` end up in your metadata, and federations usually
+want them. `sign_metadata` signs it.
+
+## Changing your key
+
+1. Add the new `KeyPair` to the end of `keys`. It's published and can decrypt, but doesn't sign yet.
+2. Wait until the identity provider has the new metadata.
+3. Move the new one to the front.
+4. Remove the old one once nothing is encrypted to it anymore.
+
+## Several identity providers
+
+Create one client per provider and give each its own `prefix`. They can share a store. A session belongs to the client
+that created it, so to accept any of them, combine the dependencies:
+
+```python
+async def anyone(
+    student: Annotated[SAMLUser | None, Depends(university.optional_user)],
+    guest: Annotated[SAMLUser | None, Depends(partner.optional_user)],
+) -> SAMLUser:
+    if user := student or guest:
+        return user
+    raise HTTPException(401)
+```
+
+Check `user.idp_entity_id` before you trust an identifier, since two providers can use the same one for different
+people.
+
+## Attributes
+
+`user.get("mail")` and `user.get_all("eduPersonAffiliation")` know the names that common providers use. Any other
+attribute works by its exact SAML name, and `user.attributes` has all of them.
+
+Use something stable to recognize accounts, such as `subject-id`, `eduPersonPrincipalName` or a persistent NameID. Email
+addresses get reassigned, and Shibboleth's default NameID is different every time.
+
+## Notes on providers
+
+Only Keycloak and Shibboleth have been tested. The rest comes from documentation.
+
+### Keycloak
+
+Importing the metadata as a client is enough. Leave "Sign documents" on, because Keycloak doesn't sign logout messages
+without it and they get refused. It sends no attributes such as email until you add mappers for them.
+
+### Shibboleth
+
+The default security settings work. Whoever runs it has to load your metadata and release attributes to you.
+
+### InCommon
+
+Set `idp_metadata_url` to `https://mdq.incommon.org/entities/` followed by the URL-encoded entity ID, and put the
+federation's signing certificate in `idp_metadata_certificates`.
+
+### AD FS
+
+It encrypts as soon as your metadata has an encryption key, and may use AES-CBC. Set `publish_encryption_keys=False` or
+`allow_cbc_encryption=True`.
