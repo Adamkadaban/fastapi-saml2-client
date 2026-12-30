@@ -29,6 +29,8 @@ Opening `/profile` sends the browser to the identity provider and back.
 ## Features
 
 - Login and single logout, started by either side, over the HTTP-Redirect and HTTP-POST bindings
+- Back-channel logout over SOAP, so that an administrator can end a session without the user's browser
+- The HTTP-Artifact binding, which keeps assertions out of the browser
 - Signed requests, and encrypted assertions, names and attributes
 - Identity provider metadata from a URL or a string, with refresh, key rotation and optional signature checks
 - Service provider metadata to hand to whoever runs the identity provider
@@ -92,7 +94,7 @@ Endpoints, below `/saml` by default:
 - `POST /logout` signs out here and at the identity provider. It has to be a form, because another site could trigger a
   link.
 - `GET /metadata` describes your application.
-- `/acs` and `/slo` are for the identity provider.
+- `/acs`, `/slo` and `/slo/soap` are for the identity provider.
 
 To create accounts or refuse someone, pass `on_login`:
 
@@ -124,7 +126,8 @@ It implements the service provider side of the Web Browser SSO and Single Logout
 [SAML 2.0](https://docs.oasis-open.org/security/saml/v2.0/) Core, Bindings, Profiles and Metadata specifications and
 their errata. These parts are missing:
 
-- The Artifact, SOAP, PAOS and SimpleSign bindings, so there is no back-channel logout
+- The PAOS and SimpleSign bindings
+- Sending requests by artifact. Only responses can come that way.
 - Responses with more than one assertion
 - Encryption to ECDSA keys, which can only sign
 - SHA-1 signatures and RSA 1.5 key transport, which are refused on purpose

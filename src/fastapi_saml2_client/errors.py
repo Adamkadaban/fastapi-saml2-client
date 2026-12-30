@@ -17,6 +17,10 @@ class MetadataError(SAMLError):
     """Identity provider metadata could not be fetched, parsed or trusted."""
 
 
+class BackChannelError(SAMLError):
+    """A request to the identity provider's server failed."""
+
+
 class MalformedMessageError(SAMLError):
     """A message is not well-formed XML, violates the SAML schema or exceeds a size limit."""
 

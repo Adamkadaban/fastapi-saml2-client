@@ -54,13 +54,14 @@ class Keycloak:
                 },
             )
 
-    def register(self, metadata: bytes, mail_oid: str) -> None:
+    def register(self, metadata: bytes, mail_oid: str, *, front_channel: bool) -> None:
         client = self.call(
             "POST",
             f"/{REALM}/client-description-converter",
             content=metadata,
             headers={"content-type": "application/xml"},
         ).json()
+        client["frontchannelLogout"] = front_channel
         client["protocolMappers"] = [
             {
                 "name": name,

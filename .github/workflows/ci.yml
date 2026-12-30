@@ -112,9 +112,9 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Start Keycloak
         run: >
-          docker run --detach --publish 127.0.0.1:18080:8080
+          docker run --detach --network host
           --env KC_BOOTSTRAP_ADMIN_USERNAME=admin --env KC_BOOTSTRAP_ADMIN_PASSWORD=admin
-          quay.io/keycloak/keycloak:26.8.4 start-dev
+          quay.io/keycloak/keycloak:26.8.4 start-dev --http-host=127.0.0.1 --http-port=18080
       - run: uv sync --group e2e
       - run: uv run playwright install --with-deps chromium-headless-shell
       - run: uv run pytest e2e

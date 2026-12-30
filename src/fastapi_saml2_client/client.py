@@ -18,18 +18,22 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.security import APIKeyCookie
 
+from . import soap
 from .bindings import (
     FORM_HEADERS,
+    Artifact,
     InboundMessage,
     MessageField,
+    parse_artifact,
     parse_form,
     parse_redirect,
     post_form,
     redirect_url,
 )
-from .constants import BINDING_POST, BINDING_REDIRECT
+from .constants import BINDING_ARTIFACT, BINDING_POST, BINDING_REDIRECT
 from .errors import (
     AuthnFailedError,
+    BackChannelError,
     ConfigurationError,
     MalformedMessageError,
     MetadataError,
@@ -39,7 +43,13 @@ from .errors import (
     UntrustedSignatureError,
     ValidationError,
 )
-from .messages import build_authn_request, build_logout_request, build_logout_response
+from .http import exchange
+from .messages import (
+    build_artifact_resolve,
+    build_authn_request,
+    build_logout_request,
+    build_logout_response,
+)
 from .metadata import (
     IdPMetadata,
     MetadataSource,
@@ -58,6 +68,7 @@ from .validation import (
     LogoutRequest,
     ReceiverPolicy,
     peek_in_response_to,
+    validate_artifact_response,
     validate_logout_request,
     validate_logout_response,
     validate_response,
@@ -75,6 +86,7 @@ OptionalUserDependency = Callable[..., Awaitable[SAMLUser | None]]
 _NO_STORE: Final = {"Cache-Control": "no-cache, no-store", "Pragma": "no-cache"}
 _METADATA_TYPE: Final = "application/samlmetadata+xml"
 _FORM_TYPE: Final = "application/x-www-form-urlencoded"
+_SOAP_TYPE: Final = "text/xml"
 _BROWSER_TOKEN: Final = re.compile(r"[A-Za-z0-9_-]{43}")
 # Scopes of a recorded logout. The third one is a list with one session index.
 _ALL_SESSIONS: Final = "all"
@@ -139,7 +151,8 @@ class SAML2Client:
                 database. Raise ``HTTPException`` to refuse the login.
             on_error: Turns an error into a response. The default raises ``HTTPException`` with a
                 generic message. The exception's own text is for logs, not for users.
-            http_client: Client for fetching metadata, for example to go through a proxy.
+            http_client: Client for fetching metadata and resolving artifacts, for example to go
+                through a proxy or to present a TLS client certificate.
             metadata_source: Replaces the metadata settings with a custom source.
             clock: Returns the current time as an aware datetime.
 
@@ -149,12 +162,14 @@ class SAML2Client:
         self._on_login = on_login
         self._on_error = on_error
         self._clock = clock
+        self._http_client = http_client
         self._metadata = metadata_source or self._configured_metadata(http_client)
         self._entity_id = settings.effective_entity_id
         self._policy = ReceiverPolicy(
             entity_id=self._entity_id,
             acs_url=settings.url("/acs"),
             slo_url=settings.url("/slo"),
+            slo_soap_url=settings.url("/slo/soap"),
             keys=settings.keys,
             require_signed_assertions=settings.require_signed_assertions,
             require_signed_responses=settings.require_signed_responses,
@@ -266,13 +281,27 @@ class SAML2Client:
         async def login(request: Request, return_to: str | None = None) -> Response:
             return await self.start_login(request, return_path=return_to)
 
-        @router.post("/acs", summary="Receive a SAML response", include_in_schema=False)
+        @router.api_route(
+            "/acs",
+            methods=["GET", "POST"] if self._uses_artifacts else ["POST"],
+            summary="Receive a SAML response",
+            include_in_schema=False,
+        )
         async def acs(request: Request) -> Response:
             try:
                 return await self._finish_login(request)
             except SAMLError as exc:
                 return await self._fail(request, exc)
 
+        self._add_logout_routes(router)
+
+        @router.get("/metadata", summary="Service provider metadata", response_class=Response)
+        async def metadata() -> Response:
+            return Response(self.metadata(), media_type=_METADATA_TYPE)
+
+        return router
+
+    def _add_logout_routes(self, router: APIRouter) -> None:
         # POST only. The session cookie is SameSite=Lax, so another site cannot trigger a logout.
         @router.post(
             "/logout", summary="Sign out", response_class=RedirectResponse, status_code=303
@@ -292,11 +321,11 @@ class SAML2Client:
             except SAMLError as exc:
                 return await self._fail(request, exc)
 
-        @router.get("/metadata", summary="Service provider metadata", response_class=Response)
-        async def metadata() -> Response:
-            return Response(self.metadata(), media_type=_METADATA_TYPE)
+        if self._has_back_channel:
 
-        return router
+            @router.post("/slo/soap", summary="Back-channel logout", include_in_schema=False)
+            async def slo_soap(request: Request) -> Response:
+                return await self._receive_soap_logout(request)
 
     def metadata(self) -> bytes:
         """Return the service provider metadata to register with the identity provider."""
@@ -305,6 +334,8 @@ class SAML2Client:
             entity_id=self._entity_id,
             acs_url=self._policy.acs_url,
             slo_url=self._policy.slo_url,
+            slo_soap_url=self._policy.slo_soap_url if self._has_back_channel else None,
+            accept_artifacts=self._uses_artifacts,
             keys=settings.keys,
             authn_requests_signed=self._signs_requests,
             want_assertions_signed=settings.require_signed_assertions,
@@ -321,19 +352,26 @@ class SAML2Client:
         )
 
     @property
+    def _uses_artifacts(self) -> bool:
+        return self.settings.response_binding == "artifact"
+
+    @property
+    def _has_back_channel(self) -> bool:
+        # The answer to a logout has to be signed.
+        return self.settings.back_channel_logout and bool(self.settings.keys)
+
+    @property
     def _signs_requests(self) -> bool:
         configured = self.settings.sign_authn_requests
         return bool(self.settings.keys) if configured is None else configured
 
     async def _fail(self, request: Request, exc: SAMLError) -> Response:
-        # Parts of the text can come from the sender, so line breaks must not reach the log.
-        reason = str(exc).encode("unicode_escape").decode()
-        logger.warning("%s on %s: %s", type(exc).__name__, request.url.path, reason)
+        _log_failure(request, exc)
         if self._on_error is not None:
             return await self._on_error(request, exc)
         if isinstance(exc, AuthnFailedError):
             raise HTTPException(403, "The identity provider did not sign you in.") from exc
-        if isinstance(exc, MetadataError | ConfigurationError | StoreFullError):
+        if isinstance(exc, BackChannelError | MetadataError | ConfigurationError | StoreFullError):
             raise HTTPException(503, "Signing in is not possible at the moment.") from exc
         raise HTTPException(400, "The message was not accepted. Try signing in again.") from exc
 
@@ -409,6 +447,7 @@ class SAML2Client:
             destination=destination,
             issuer=self._entity_id,
             acs_url=self._policy.acs_url,
+            response_binding=BINDING_ARTIFACT if self._uses_artifacts else BINDING_POST,
             name_id_format=settings.name_id_format,
             authn_contexts=contexts,
             force_authn=force_authn,
@@ -416,7 +455,13 @@ class SAML2Client:
             request_attributes=bool(settings.requested_attributes),
         )
         response = self._send(
-            binding, destination, "SAMLRequest", message, signed=self._signs_requests
+            binding,
+            destination,
+            "SAMLRequest",
+            message,
+            signed=self._signs_requests,
+            # It comes back next to the artifact and says which login that belongs to.
+            relay_state=request_id if self._uses_artifacts else None,
         )
         # The response arrives as a cross-site POST, and browsers only attach cookies to those if
         # they are marked SameSite=None. That requires Secure, which works on http://localhost too.
@@ -442,11 +487,19 @@ class SAML2Client:
         raise ConfigurationError(msg)
 
     async def _finish_login(self, request: Request) -> Response:
-        message = await self._read_form(request)
+        data = await self._read_fields(request)
+        idp = await self._metadata.get()
+        artifact = parse_artifact(data) if self._uses_artifacts else None
+        if artifact is not None:
+            message = await self._resolve(request, artifact, idp)
+        elif request.method == "GET":
+            msg = "only artifacts may be delivered in a URL"
+            raise MalformedMessageError(msg)
+        else:
+            message = parse_form(data)
         if message.kind != "SAMLResponse":
             msg = "the assertion consumer service only accepts responses"
             raise MalformedMessageError(msg)
-        idp = await self._metadata.get()
         request_id = peek_in_response_to(message, max_bytes=self._policy.max_bytes)
         pending = await self._pending_login(request, request_id, idp)
         expected = None
@@ -502,6 +555,56 @@ class SAML2Client:
             samesite="lax",
         )
         return response
+
+    async def _resolve(
+        self, request: Request, artifact: Artifact, idp: IdPMetadata
+    ) -> InboundMessage:
+        """Fetch the message that an artifact stands for (Profiles 5.2)."""
+        # All of this comes before anything is sent. Otherwise, anyone could make this server send
+        # as many requests as they like.
+        solicited = not self.settings.allow_unsolicited
+        if solicited:
+            await self._pending_login(request, artifact.relay_state, idp)
+        url = idp.artifact_service(artifact.endpoint_index)
+        if not artifact.is_from(idp.entity_id) or url is None:
+            msg = "the artifact was not issued by the identity provider"
+            raise ValidationError(msg)
+        if solicited and not await self._store.add(
+            _key("resolved", artifact.relay_state or ""),
+            b"1",
+            _seconds(self.settings.login_lifetime),
+        ):
+            msg = "an artifact was already resolved for this login"
+            raise ReplayError(msg)
+        request_id = new_id()
+        resolve = build_artifact_resolve(
+            request_id=request_id,
+            now=self._clock(),
+            destination=url,
+            issuer=self._entity_id,
+            artifact=artifact.value,
+        )
+        key = self.settings.keys[0]
+        limit = self._policy.max_bytes
+        answer = await exchange(
+            self._http_client,
+            "POST",
+            url,
+            content=soap.wrap(sign_element(resolve, key, key.signature_algorithm)),
+            headers=soap.REQUEST_HEADERS,
+            max_bytes=limit,
+        )
+        now = self._clock()
+        return await self._verify(
+            idp,
+            lambda idp: validate_artifact_response(
+                soap.unwrap(answer, max_bytes=limit),
+                idp=idp,
+                policy=self._policy,
+                request_id=request_id,
+                now=now,
+            ),
+        )
 
     async def _verify(self, idp: IdPMetadata, check: Callable[[IdPMetadata], T]) -> T:
         """Run a check and, if a signature fails, once more with the provider's latest keys."""
@@ -653,6 +756,37 @@ class SAML2Client:
             self._delete_session_cookie(response)
         return response
 
+    async def _receive_soap_logout(self, request: Request) -> Response:
+        """End a session without the user's browser (Profiles 4.4.3.2)."""
+        try:
+            data = await self._read_body(request, _SOAP_TYPE, 2 * self._policy.max_bytes)
+            message = InboundMessage(
+                "SAMLRequest", soap.unwrap(data, max_bytes=self._policy.max_bytes)
+            )
+            idp = await self._metadata.get()
+            now = self._clock()
+            logout = await self._verify(
+                idp,
+                lambda idp: validate_logout_request(
+                    message, idp=idp, policy=self._policy, now=now, by_soap=True
+                ),
+            )
+            await self._revoke(idp, logout)
+        except SAMLError as exc:
+            _log_failure(request, exc)
+            body, status = soap.fault("The request was not accepted."), 500
+        else:
+            key = self.settings.keys[0]
+            answer = build_logout_response(
+                response_id=new_id(),
+                now=now,
+                destination=None,
+                issuer=self._entity_id,
+                in_response_to=logout.request_id,
+            )
+            body, status = soap.wrap(sign_element(answer, key, key.signature_algorithm)), 200
+        return Response(body, status, headers=_NO_STORE, media_type=soap.CONTENT_TYPE)
+
     async def _finish_logout(self, message: InboundMessage, idp: IdPMetadata) -> Response:
         now = self._clock()
         answer = await self._verify(
@@ -734,19 +868,33 @@ class SAML2Client:
         return HTMLResponse(page, headers={**FORM_HEADERS, **_NO_STORE})
 
     async def _read_form(self, request: Request) -> InboundMessage:
+        return parse_form(await self._read_fields(request))
+
+    async def _read_fields(self, request: Request) -> bytes:
+        """Return the encoded fields of a form or, for GET, of the query string."""
+        if request.method == "GET":
+            return request.scope["query_string"]
+        # Base64 adds a third, and percent-encoding a little more.
+        return await self._read_body(request, _FORM_TYPE, 2 * self._policy.max_bytes)
+
+    async def _read_body(self, request: Request, expected_type: str, limit: int) -> bytes:
         content_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
-        if content_type != _FORM_TYPE:
+        if content_type != expected_type:
             msg = f"unexpected content type {content_type!r}"
             raise MalformedMessageError(msg)
-        # Base64 adds a third, and percent-encoding a little more.
-        limit = 2 * self._policy.max_bytes
         body = bytearray()
         async for chunk in request.stream():
             body += chunk
             if len(body) > limit:
                 msg = f"the request body is larger than {limit} bytes"
                 raise MalformedMessageError(msg)
-        return parse_form(bytes(body))
+        return bytes(body)
+
+
+def _log_failure(request: Request, exc: SAMLError) -> None:
+    # Parts of the text can come from the sender, so line breaks must not reach the log.
+    reason = str(exc).encode("unicode_escape").decode()
+    logger.warning("%s on %s: %s", type(exc).__name__, request.url.path, reason)
 
 
 def _digest(value: str) -> str:

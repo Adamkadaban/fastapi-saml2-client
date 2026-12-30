@@ -37,6 +37,7 @@ fetched again right away, at most once a minute.
 |---|---|---|
 | `sign_authn_requests` | if there is a key | |
 | `authn_request_binding` | redirect if supported | `"redirect"` or `"post"`. |
+| `response_binding` | `"post"` | `"artifact"` makes your server fetch the response. See [below](#artifacts). |
 | `name_id_format` | provider's choice | Kind of identifier to ask for. |
 | `authn_contexts` | none | Acceptable ways to sign in, such as multi-factor. Responses are checked too. |
 | `force_authn` | `False` | Make people sign in again even if they have a session at the identity provider. |
@@ -51,6 +52,7 @@ fetched again right away, at most once a minute.
 | `allow_cbc_encryption` | `False` | Accept AES-CBC in addition to AES-GCM. |
 | `publish_encryption_keys` | `True` | Offer your RSA keys for encryption. |
 | `allow_unsolicited` | `False` | Accept logins that start at the identity provider. See [security.md](security.md). |
+| `back_channel_logout` | `True` | Accept logouts straight from the provider's server. |
 | `clock_skew` | 60 seconds | |
 | `max_message_age` | 10 minutes | |
 | `max_message_bytes` | 256 KiB | |
@@ -59,6 +61,21 @@ fetched again right away, at most once a minute.
 
 `display_name`, `organization`, `contacts` and `requested_attributes` end up in your metadata, and federations usually
 want them. `sign_metadata` signs it.
+
+## Artifacts
+
+Normally, the browser carries the whole response from the identity provider to your application. With
+`response_binding="artifact"`, it only carries a random reference, and your server fetches the response from the
+provider. That keeps personal data out of the browser, and encryption isn't needed for it. Use it if your provider asks
+for it, since the default is simpler and just as safe against forgery.
+
+Your server has to reach the provider's, and you need a key. If the provider's server uses a certificate that isn't
+publicly trusted or wants a client certificate, pass your own `httpx.AsyncClient` as `http_client`.
+
+## Back-channel logout
+
+With a key, your metadata offers `/saml/slo/soap`, and the identity provider can use it to end a session without the
+user's browser. It only works if its server can reach your application, so set `back_channel_logout=False` if it can't.
 
 ## Changing your key
 
@@ -102,9 +119,12 @@ Keycloak, Shibboleth, Entra ID and AD FS have been tested. The part about InComm
 Importing the metadata as a client is enough. Leave "Sign documents" on, because Keycloak doesn't sign logout messages
 without it and they get refused. It sends no attributes such as email until you add mappers for them.
 
+Turn "Front channel logout" off if an administrator should be able to end sessions in your application. Keycloak only
+contacts it directly then.
+
 ### Shibboleth
 
-The default security settings work. Whoever runs it has to load your metadata and release attributes to you.
+The default security settings work, also with artifacts. Whoever runs it has to load your metadata and release attributes to you.
 
 ### InCommon
 

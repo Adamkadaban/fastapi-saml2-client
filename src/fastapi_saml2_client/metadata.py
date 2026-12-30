@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -16,14 +17,17 @@ from pydantic import BaseModel, ConfigDict
 
 from .constants import (
     ATTRNAME_URI,
+    BINDING_ARTIFACT,
     BINDING_POST,
     BINDING_REDIRECT,
+    BINDING_SOAP,
     NS_SAMLP,
     NS_XML,
     NSMAP,
 )
 from .encryption import supported_encryption_methods
-from .errors import ConfigurationError, MetadataError, SAMLError
+from .errors import BackChannelError, ConfigurationError, MetadataError, SAMLError
+from .http import exchange
 from .keys import KeyPair
 from .signature import sign_element, verify_element
 from .xml import (
@@ -76,6 +80,8 @@ class IdPMetadata:
     certificates: tuple[x509.Certificate, ...]
     sso_endpoints: tuple[Endpoint, ...]
     slo_endpoints: tuple[Endpoint, ...] = ()
+    artifact_services: tuple[tuple[int, str], ...] = ()
+    """Index and URL of each service that exchanges artifacts for messages."""
     want_authn_requests_signed: bool = False
     valid_until: datetime | None = None
     cache_duration: timedelta | None = None
@@ -87,6 +93,10 @@ class IdPMetadata:
     def slo_endpoint(self, *bindings: str) -> Endpoint | None:
         """Return a single logout endpoint, trying the bindings in order."""
         return next(filter(None, (_first(self.slo_endpoints, b) for b in bindings)), None)
+
+    def artifact_service(self, index: int) -> str | None:
+        """Return the URL of the artifact resolution service with an index."""
+        return dict(self.artifact_services).get(index)
 
     def is_expired(self, now: datetime) -> bool:
         """Whether the metadata must no longer be used."""
@@ -132,6 +142,7 @@ def parse_idp_metadata(
             certificates=_require(certificates, "a signing certificate"),
             sso_endpoints=_require(_endpoints(role, "SingleSignOnService"), "a usable SSO URL"),
             slo_endpoints=_endpoints(role, "SingleLogoutService"),
+            artifact_services=_artifact_services(role),
             want_authn_requests_signed=role.get("WantAuthnRequestsSigned") in {"true", "1"},
             valid_until=min(
                 filter(None, (datetime_attribute(node, "validUntil") for node in chain)),
@@ -195,6 +206,20 @@ def _endpoints(role: Element, name: str) -> tuple[Endpoint, ...]:
         )
         for element in children(role, "md", name)
         if (binding := required_attribute(element, "Binding")) in {BINDING_REDIRECT, BINDING_POST}
+    )
+
+
+def _artifact_services(role: Element) -> tuple[tuple[int, str], ...]:
+    """Read the services that can be used, and leave out the others.
+
+    Our server connects to them, and only TLS tells it that an answer is genuine.
+    """
+    return tuple(
+        (int(index), url)
+        for element in children(role, "md", "ArtifactResolutionService")
+        if element.get("Binding") == BINDING_SOAP
+        and re.fullmatch(r"[0-9]{1,5}", index := element.get("index", ""))
+        and ((url := element.get("Location", "")).startswith("https://") or is_loopback_http(url))
     )
 
 
@@ -297,16 +322,14 @@ class RemoteMetadata:
         now = self._attempted_at = self._clock()
         try:
             metadata = parse_idp_metadata(
-                await self._download(),
+                await exchange(self._http_client, "GET", self._url, max_bytes=self._max_bytes),
                 entity_id=self._entity_id,
                 signing_certificates=self._signing_certificates,
                 max_bytes=self._max_bytes,
             )
             metadata.check_valid(now)
-        except (httpx.HTTPError, MetadataError) as exc:
-            # Timeouts have no text of their own.
-            reason = str(exc) or type(exc).__name__
-            error = MetadataError(f"could not refresh metadata from {self._url}: {reason}")
+        except (BackChannelError, MetadataError) as exc:
+            error = MetadataError(f"could not refresh metadata from {self._url}: {exc}")
             error.__cause__ = exc
             self.last_error = error
             self._refresh_at = now + _MIN_INTERVAL
@@ -317,25 +340,6 @@ class RemoteMetadata:
         if metadata.valid_until is not None:
             interval = min(interval, metadata.valid_until - now - _REFRESH_BEFORE_EXPIRY)
         self._refresh_at = now + max(interval, _MIN_INTERVAL)
-
-    async def _download(self) -> bytes:
-        if self._http_client is not None:
-            return await self._read(self._http_client)
-        async with httpx.AsyncClient(timeout=10) as client:
-            return await self._read(client)
-
-    async def _read(self, client: httpx.AsyncClient) -> bytes:
-        body = bytearray()
-        async with client.stream("GET", self._url, follow_redirects=False) as response:
-            if response.status_code != httpx.codes.OK:
-                msg = f"unexpected HTTP status {response.status_code}"
-                raise MetadataError(msg)
-            async for chunk in response.aiter_bytes():
-                body += chunk
-                if len(body) > self._max_bytes:
-                    msg = f"document is larger than {self._max_bytes} bytes"
-                    raise MetadataError(msg)
-        return bytes(body)
 
 
 class _Model(BaseModel):
@@ -375,6 +379,8 @@ class SPDescription:
     entity_id: str
     acs_url: str
     slo_url: str
+    slo_soap_url: str | None = None
+    accept_artifacts: bool = False
     keys: Sequence[KeyPair]
     authn_requests_signed: bool
     want_assertions_signed: bool
@@ -408,24 +414,32 @@ def build_sp_metadata(sp: SPDescription, *, sign_with: KeyPair | None = None) ->
             for uri in supported_encryption_methods(allow_cbc=sp.allow_cbc_encryption):
                 _add(descriptor, "EncryptionMethod", Algorithm=uri)
     if sp.keys:
-        for binding in (BINDING_REDIRECT, BINDING_POST):
-            _add(role, "SingleLogoutService", Binding=binding, Location=sp.slo_url)
+        _add_logout_services(role, sp)
     if sp.name_id_format:
         _add(role, "NameIDFormat", sp.name_id_format)
-    _add(
-        role,
-        "AssertionConsumerService",
-        Binding=BINDING_POST,
-        Location=sp.acs_url,
-        index="0",
-        isDefault="true",
-    )
+    bindings = [BINDING_ARTIFACT, BINDING_POST] if sp.accept_artifacts else [BINDING_POST]
+    for index, binding in enumerate(bindings):
+        _add(
+            role,
+            "AssertionConsumerService",
+            Binding=binding,
+            Location=sp.acs_url,
+            index=str(index),
+            isDefault=_bool(index == 0),
+        )
     if sp.requested_attributes:
         _add_requested_attributes(role, sp)
     _add_people(root, sp)
     if sign_with is not None:
         root = sign_element(root, sign_with, sign_with.signature_algorithm)
     return etree.tostring(root, xml_declaration=True, encoding="UTF-8")
+
+
+def _add_logout_services(role: Element, sp: SPDescription) -> None:
+    for binding in (BINDING_REDIRECT, BINDING_POST):
+        _add(role, "SingleLogoutService", Binding=binding, Location=sp.slo_url)
+    if sp.slo_soap_url is not None:
+        _add(role, "SingleLogoutService", Binding=BINDING_SOAP, Location=sp.slo_soap_url)
 
 
 def _add_people(root: Element, sp: SPDescription) -> None:

@@ -35,6 +35,7 @@ PROFILES = {
     "basic": {},
     "strict": {"require_encrypted_assertions": True, "require_signed_responses": True},
     "post": {"authn_request_binding": "post", "name_id_format": NAMEID_PERSISTENT},
+    "artifact": {"response_binding": "artifact"},
     "reauth": {"force_authn": True, "session_lifetime": timedelta(minutes=5)},
 }
 

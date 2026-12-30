@@ -105,10 +105,15 @@ def keycloak(app_url):
     wait_for(f"{KEYCLOAK_URL}/realms/master")
     keycloak = Keycloak(KEYCLOAK_URL, os.environ.get("KEYCLOAK_ADMIN_PASSWORD", "admin"))
     keycloak.reset()
-    for profile in ("basic", "strict", "post", "reauth"):
+    for profile in ("basic", "strict", "post", "artifact", "reauth"):
         metadata = httpx.get(f"{app_url}/{profile}/saml/metadata").raise_for_status().content
-        # Keycloak's own "X500 email" mapper uses a different name than eduPerson does.
-        keycloak.register(metadata, X500_MAIL if profile == "post" else MAIL)
+        keycloak.register(
+            metadata,
+            # Keycloak's own "X500 email" mapper uses a different name than eduPerson does.
+            X500_MAIL if profile == "post" else MAIL,
+            # It only contacts applications directly if front-channel logout is off.
+            front_channel=profile != "artifact",
+        )
     yield keycloak
     keycloak.http.close()
 

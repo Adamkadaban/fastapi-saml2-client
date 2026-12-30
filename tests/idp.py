@@ -34,6 +34,8 @@ XMLNS = " ".join(f'xmlns:{prefix}="{uri}"' for prefix, uri in NS.items() if pref
 SUCCESS = "urn:oasis:names:tc:SAML:2.0:status:Success"
 REDIRECT = "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect"
 POST = "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST"
+ARTIFACT = "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Artifact"
+SOAP = "urn:oasis:names:tc:SAML:2.0:bindings:SOAP"
 RSA_SHA256 = "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"
 
 SP_ENTITY_ID = "https://app.example.edu/saml/metadata"
@@ -243,6 +245,7 @@ class FakeIdP:
         sso_bindings: tuple[str, ...] = (REDIRECT, POST),
         slo: str | None = None,
         key_use: str = 'use="signing"',
+        artifact: str = "",
     ) -> str:
         keys = "".join(
             f"<md:KeyDescriptor {key_use}><ds:KeyInfo><ds:X509Data><ds:X509Certificate>"
@@ -263,7 +266,7 @@ class FakeIdP:
             f'<md:EntityDescriptor xmlns:md="{NS["md"]}" xmlns:ds="{NS["ds"]}" ID="_md" '
             f'entityID="{self.entity_id}" {entity_attributes}>'
             f'<md:IDPSSODescriptor protocolSupportEnumeration="{NS["samlp"]}" {role_attributes}>'
-            f"{keys}{slo}{sso}</md:IDPSSODescriptor></md:EntityDescriptor>"
+            f"{keys}{artifact}{slo}{sso}</md:IDPSSODescriptor></md:EntityDescriptor>"
         )
 
     def response(

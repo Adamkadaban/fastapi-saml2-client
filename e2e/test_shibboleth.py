@@ -25,7 +25,7 @@ def read_user(page: Page, url: str) -> dict:
     return json.loads(page.locator("body").inner_text())
 
 
-@pytest.mark.parametrize("profile", ["basic", "strict"])
+@pytest.mark.parametrize("profile", ["basic", "strict", "artifact"])
 def test_sign_in(page, app_url, profile):
     url = f"{app_url}/{profile}/user"
     page.goto(url)

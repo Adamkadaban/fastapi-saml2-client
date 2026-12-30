@@ -3,6 +3,7 @@
 import base64
 import json
 import os
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from keycloak import PASSWORD
@@ -35,7 +36,7 @@ def state(page: Page, url: str) -> str:
     return page.locator("#state").inner_text()
 
 
-@pytest.mark.parametrize("profile", ["basic", "strict", "post"])
+@pytest.mark.parametrize("profile", ["basic", "strict", "post", "artifact"])
 def test_sign_in_and_out(page, app_url, profile):
     home = f"{app_url}/{profile}"
     user = sign_in(page, f"{home}/user")
@@ -142,9 +143,36 @@ def test_tampering(page, app_url):
     assert deliver(page, app_url, response)[0] == 200
 
 
+def test_artifact_never_shows_the_assertion_to_the_browser(page, app_url):
+    deliveries = []
+    page.on(
+        "request",
+        lambda request: "/artifact/saml/acs" in request.url and deliveries.append(request),
+    )
+    sign_in(page, f"{app_url}/artifact/user")
+    [delivery] = deliveries
+    fields = delivery.post_data_json or parse_qs(urlsplit(delivery.url).query)
+    assert "SAMLart" in fields
+    assert "SAMLResponse" not in fields
+
+
 def test_session_ended_by_an_administrator(page, app_url, keycloak):
-    """Keycloak then asks for credentials again, whatever the application's own session says."""
-    sign_in(page, f"{app_url}/basic/user")
+    """Keycloak contacts the application itself, so the browser has nothing to do with it."""
+    sign_in(page, f"{app_url}/artifact/user")
+    assert state(page, f"{app_url}/artifact") == "signed in"
     keycloak.end_sessions("albert")
-    page.goto(f"{app_url}/strict/user")
-    expect(page.locator("#username")).to_be_visible()
+    assert state(page, f"{app_url}/artifact") == "signed out"
+
+
+def test_logout_reaches_applications_directly(page, app_url):
+    """The browser visits only one application, and Keycloak tells the other one by SOAP."""
+    sign_in(page, f"{app_url}/basic/user")
+    page.goto(f"{app_url}/artifact/user")
+    page.wait_for_url(f"{app_url}/artifact/user")
+    page.goto(f"{app_url}/basic")
+    visited = []
+    page.on("request", lambda request: visited.append(request.url))
+    page.get_by_role("button", name="Sign out").click()
+    page.wait_for_url(f"{app_url}/basic")
+    assert not any("/artifact/" in url for url in visited)
+    assert state(page, f"{app_url}/artifact") == "signed out"

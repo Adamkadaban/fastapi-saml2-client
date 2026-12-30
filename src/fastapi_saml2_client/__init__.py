@@ -5,6 +5,7 @@ from importlib.metadata import version
 from .client import SAML2Client
 from .errors import (
     AuthnFailedError,
+    BackChannelError,
     ConfigurationError,
     DecryptionError,
     MalformedMessageError,
@@ -34,6 +35,7 @@ __version__ = version("fastapi-saml2-client")
 __all__ = [
     "ATTRIBUTE_ALIASES",
     "AuthnFailedError",
+    "BackChannelError",
     "ConfigurationError",
     "ContactPerson",
     "DecryptionError",

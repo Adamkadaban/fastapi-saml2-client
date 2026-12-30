@@ -13,7 +13,7 @@ import pytest
 from conftest import NOW
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
-from idp import NS, POST, REDIRECT, AssertionSpec, form, sign
+from idp import NS, POST, REDIRECT, SOAP, AssertionSpec, form, sign
 from lxml import etree
 
 from fastapi_saml2_client import (
@@ -879,8 +879,11 @@ async def test_metadata_endpoint(make, sp_key):
     assert role.get("AuthnRequestsSigned") == role.get("WantAssertionsSigned") == "true"
     assert role.find("md:AssertionConsumerService", NS).get("Location") == f"{BASE}/saml/acs"
     logout = role.findall("md:SingleLogoutService", NS)
-    assert {service.get("Location") for service in logout} == {f"{BASE}/saml/slo"}
-    assert {service.get("Binding") for service in logout} == {REDIRECT, POST}
+    assert {service.get("Binding"): service.get("Location") for service in logout} == {
+        REDIRECT: f"{BASE}/saml/slo",
+        POST: f"{BASE}/saml/slo",
+        SOAP: f"{BASE}/saml/slo/soap",
+    }
     assert await app.start()
 
 
@@ -928,6 +931,7 @@ async def test_metadata_from_a_url(idp, clock):
         ({"entity_id": "x" * 1025}, "must not exceed"),
         ({"sign_authn_requests": True}, "at least one key"),
         ({"sign_metadata": True}, "at least one key"),
+        ({"response_binding": "artifact"}, "at least one key"),
         ({"require_encrypted_assertions": True}, "RSA key"),
         ({"force_authn": True, "allow_unsolicited": True}, "cannot be combined"),
         ({"cookie_name": "a b"}, "pattern"),

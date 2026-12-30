@@ -6,7 +6,7 @@ import httpx
 import pytest
 from conftest import NOW
 from cryptography.hazmat.primitives.asymmetric import ec
-from idp import ACS_URL, NS, SLO_URL, SP_ENTITY_ID, sign
+from idp import ACS_URL, ARTIFACT, NS, POST, SLO_URL, SP_ENTITY_ID, sign
 from lxml import etree
 from test_keys import certificate
 
@@ -22,6 +22,7 @@ from fastapi_saml2_client import (
 from fastapi_saml2_client.constants import NAMEID_PERSISTENT
 from fastapi_saml2_client.keys import RSA_SHA256
 from fastapi_saml2_client.messages import (
+    build_artifact_resolve,
     build_authn_request,
     build_logout_request,
     build_logout_response,
@@ -303,6 +304,7 @@ class TestSchemaConformance:
             destination=URL,
             issuer=SP_ENTITY_ID,
             acs_url=ACS_URL,
+            response_binding=ARTIFACT if full else POST,
             **(options if full else {}),
         )
         protocol.assertValid(sign_element(message, sp_key, RSA_SHA256) if signed else message)
@@ -327,6 +329,10 @@ class TestSchemaConformance:
                 **common,
             ),
             build_logout_response(response_id="_1", in_response_to="_2", **common),
+            build_logout_response(
+                response_id="_1", in_response_to="_2", **(common | {"destination": None})
+            ),
+            build_artifact_resolve(request_id="_1", artifact="AAQ=", **common),
         ):
             protocol.assertValid(sign_element(message, sp_key, RSA_SHA256) if signed else message)
 
@@ -355,6 +361,8 @@ class TestSchemaConformance:
                 authn_requests_signed=full,
                 want_assertions_signed=True,
                 allow_cbc_encryption=full,
+                slo_soap_url=f"{SLO_URL}/soap" if full else None,
+                accept_artifacts=full,
                 **(options if full else {}),
             ),
             sign_with=sp_key if signed else None,

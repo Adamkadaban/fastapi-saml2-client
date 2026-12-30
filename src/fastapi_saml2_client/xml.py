@@ -23,6 +23,7 @@ _DURATION: Final = re.compile(
     re.ASCII,
 )
 _XML_SPACE: Final = " \t\r\n"
+_MAX_NAMESPACES: Final = 100
 
 
 def parse_xml(data: bytes, *, max_bytes: int, allow_comments: bool = False) -> Element:
@@ -59,7 +60,18 @@ def parse_xml(data: bytes, *, max_bytes: int, allow_comments: bool = False) -> E
     if outside or any(not isinstance(node.tag, str) for node in root.iter()):
         msg = "comments, processing instructions and entities are not allowed"
         raise MalformedMessageError(msg)
+    _limit_namespaces(root)
     return root
+
+
+def _limit_namespaces(root: Element) -> None:
+    """Refuse documents that would take quadratic time to copy or canonicalize."""
+    in_scope = 0
+    for event, _ in etree.iterwalk(root, events=("start-ns", "end-ns")):
+        in_scope += 1 if event == "start-ns" else -1
+        if in_scope > _MAX_NAMESPACES:
+            msg = f"more than {_MAX_NAMESPACES} namespaces are declared at once"
+            raise MalformedMessageError(msg)
 
 
 def qname(prefix: str, name: str) -> str:

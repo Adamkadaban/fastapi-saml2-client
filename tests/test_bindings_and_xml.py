@@ -246,6 +246,15 @@ class TestXml:
             parse_xml(data, max_bytes=LIMIT)
         assert parse_xml(data, max_bytes=LIMIT, allow_comments=True).tag == "a"
 
+    def test_namespaces_in_scope_are_limited(self):
+        """Copying an element with n namespaces takes n squared steps."""
+        many = " ".join(f'xmlns:n{i}="urn:{i}"' for i in range(101))
+        with pytest.raises(MalformedMessageError, match="more than 100 namespaces"):
+            parse_xml(f"<a {many}/>".encode(), max_bytes=LIMIT)
+        # Many elements that declare a few each are normal, and cheap.
+        siblings = '<b xmlns:x="urn:x" xmlns:y="urn:y"/>' * 500
+        assert len(parse_xml(f"<a>{siblings}</a>".encode(), max_bytes=LIMIT)) == 500
+
     def test_size_limit(self):
         assert parse_xml(b"<a/>", max_bytes=4) is not None
         with pytest.raises(MalformedMessageError, match="larger than"):

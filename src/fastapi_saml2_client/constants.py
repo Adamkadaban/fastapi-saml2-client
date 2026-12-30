@@ -10,6 +10,7 @@ NS_XENC: Final = "http://www.w3.org/2001/04/xmlenc#"
 NS_XENC11: Final = "http://www.w3.org/2009/xmlenc11#"
 NS_XSI: Final = "http://www.w3.org/2001/XMLSchema-instance"
 NS_XML: Final = "http://www.w3.org/XML/1998/namespace"
+NS_SOAP: Final = "http://schemas.xmlsoap.org/soap/envelope/"
 
 NSMAP: Final = {
     "saml": NS_SAML,
@@ -18,10 +19,13 @@ NSMAP: Final = {
     "ds": NS_DS,
     "xenc": NS_XENC,
     "xenc11": NS_XENC11,
+    "soap": NS_SOAP,
 }
 
 BINDING_REDIRECT: Final = "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect"
 BINDING_POST: Final = "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST"
+BINDING_ARTIFACT: Final = "urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Artifact"
+BINDING_SOAP: Final = "urn:oasis:names:tc:SAML:2.0:bindings:SOAP"
 
 STATUS_SUCCESS: Final = "urn:oasis:names:tc:SAML:2.0:status:Success"
 CM_BEARER: Final = "urn:oasis:names:tc:SAML:2.0:cm:bearer"

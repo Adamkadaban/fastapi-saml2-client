@@ -17,7 +17,9 @@
 ## What is left to you
 
 - Serve the application over HTTPS and keep `base_url` correct.
-- Limit how often one address can call `/saml/login`. Every call stores a small entry for up to 15 minutes.
+- Limit how often one address can call `/saml/login`. Every call stores a small entry for up to 15 minutes. If you
+  combine artifacts with `allow_unsolicited`, limit `/saml/acs` too, because each call makes your server contact the
+  identity provider.
 - Set `maxmemory-policy noeviction` in Redis. If it drops entries early, used assertions could be used again and sessions
   that were logged out could come back.
 - Decide who gets in. Anyone the identity provider lets sign in gets a session unless `on_login` or `require_attribute`
@@ -41,7 +43,8 @@ captured an encrypted assertion could try to learn its contents from how the app
 ## What SAML itself can't prevent
 
 Someone who steals a response to a login they started themselves, before it reaches your application, can use it. That's
-why the response only travels over TLS and only to the address in your metadata.
+why the response only travels over TLS and only to the address in your metadata. With artifacts, it doesn't pass through
+the browser at all.
 
 ## Reporting a problem
 

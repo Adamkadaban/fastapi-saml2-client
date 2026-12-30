@@ -99,6 +99,19 @@ class SAML2Settings(BaseModel):
     authn_request_binding: Literal["redirect", "post"] | None = None
     """How to send login requests. Defaults to redirect if the provider supports it."""
 
+    response_binding: Literal["post", "artifact"] = "post"
+    """How to receive login responses.
+
+    With ``"artifact"``, the browser only delivers a reference, and this application fetches the
+    response from the provider's server. It must be able to connect to it, and needs a key.
+    """
+
+    back_channel_logout: bool = True
+    """Let the identity provider end sessions by contacting this application directly.
+
+    Turn this off if its server cannot reach this application.
+    """
+
     name_id_format: str | None = None
     authn_contexts: tuple[str, ...] = ()
     """Acceptable authentication methods, such as REFEDS MFA. The response is checked too."""
@@ -175,8 +188,9 @@ class SAML2Settings(BaseModel):
         if len(self.entity_id) > _MAX_ENTITY_ID:
             msg = f"entity_id must not exceed {_MAX_ENTITY_ID} characters"
             raise ValueError(msg)
-        if (self.sign_authn_requests or self.sign_metadata) and not self.keys:
-            msg = "signing requires at least one key pair"
+        signs = self.sign_authn_requests or self.sign_metadata
+        if (signs or self.response_binding == "artifact") and not self.keys:
+            msg = "signing and the artifact binding require at least one key pair"
             raise ValueError(msg)
         if self.require_encrypted_assertions and not (
             self.publish_encryption_keys and any(key.can_decrypt for key in self.keys)

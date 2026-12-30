@@ -5,7 +5,7 @@ import html
 import zlib
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from hashlib import sha256
+from hashlib import sha1, sha256
 from typing import Final, Literal
 from urllib.parse import parse_qsl, quote, unquote_plus
 
@@ -23,6 +23,8 @@ from .xml import decode_base64
 MessageField = Literal["SAMLRequest", "SAMLResponse"]
 
 _MAX_FORM_FIELDS: Final = 10
+_ARTIFACT_TYPE: Final = b"\x00\x04"
+_ARTIFACT_BYTES: Final = 44
 _REDIRECT_FIELDS: Final = ("SAMLRequest", "SAMLResponse", "RelayState", "SigAlg", "Signature")
 _DEFLATE_ENCODING: Final = "urn:oasis:names:tc:SAML:2.0:bindings:URL-Encoding:DEFLATE"
 
@@ -50,6 +52,10 @@ class InboundMessage:
     signed_query: bytes | None = None
     signature: bytes | None = None
     signature_algorithm: str | None = None
+    via_artifact: bool = False
+    """Whether the message came straight from the provider's server and not from a browser."""
+    authenticated: bool = False
+    """Whether a verified signature around the message already covers it."""
 
     def verify_detached(self, certificates: Iterable[x509.Certificate]) -> bool:
         """Check the signature in a redirect URL. Returns False if the URL carries none."""
@@ -66,6 +72,38 @@ class InboundMessage:
                 return True
         msg = f"redirect signature could not be verified ({'; '.join(failures)})"
         raise UntrustedSignatureError(msg)
+
+
+@dataclass(frozen=True, slots=True)
+class Artifact:
+    """A reference to a message that is waiting at the provider's server (Bindings 3.6.4)."""
+
+    value: str
+    endpoint_index: int
+    source_id: bytes
+    relay_state: str | None
+
+    def is_from(self, entity_id: str) -> bool:
+        """Whether an entity issued the artifact, going by the hash of its ID."""
+        # The specification fixes SHA-1 here. It only selects whom to ask, and proves nothing.
+        return self.source_id == sha1(entity_id.encode(), usedforsecurity=False).digest()
+
+
+def parse_artifact(data: bytes) -> Artifact | None:
+    """Read an artifact from a query string or form, or return None if there is none."""
+    fields = _fields(data)
+    if "SAMLart" not in fields:
+        return None
+    raw = decode_base64(fields["SAMLart"], "SAMLart")
+    if len(raw) != _ARTIFACT_BYTES or raw[:2] != _ARTIFACT_TYPE:
+        msg = "SAMLart is not an artifact of type 4"
+        raise MalformedMessageError(msg)
+    return Artifact(
+        value=base64.b64encode(raw).decode(),
+        endpoint_index=int.from_bytes(raw[2:4], "big"),
+        source_id=raw[4:24],
+        relay_state=fields.get("RelayState"),
+    )
 
 
 def redirect_url(
@@ -151,9 +189,17 @@ def _inflate(data: bytes, max_bytes: int) -> bytes:
 
 def parse_form(body: bytes) -> InboundMessage:
     """Decode a message from an ``application/x-www-form-urlencoded`` body."""
+    fields = _fields(body)
+    kind = _message_kind(fields)
+    return InboundMessage(
+        kind=kind, xml=decode_base64(fields[kind], kind), relay_state=fields.get("RelayState")
+    )
+
+
+def _fields(data: bytes) -> dict[str, str]:
     try:
         pairs = parse_qsl(
-            body.decode("ascii"),
+            data.decode("ascii"),
             keep_blank_values=True,
             max_num_fields=_MAX_FORM_FIELDS,
             errors="strict",
@@ -165,10 +211,7 @@ def parse_form(body: bytes) -> InboundMessage:
     if len(fields) != len(pairs):
         msg = "the form repeats a field"
         raise MalformedMessageError(msg)
-    kind = _message_kind(fields)
-    return InboundMessage(
-        kind=kind, xml=decode_base64(fields[kind], kind), relay_state=fields.get("RelayState")
-    )
+    return fields
 
 
 def _message_kind(fields: Mapping[str, str]) -> MessageField:

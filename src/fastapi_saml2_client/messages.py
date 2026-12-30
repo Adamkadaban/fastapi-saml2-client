@@ -5,13 +5,13 @@ from datetime import datetime
 
 from lxml import etree
 
-from .constants import BINDING_POST, LOGOUT_REASON_USER, NAMEID_ENTITY, NSMAP, STATUS_SUCCESS
+from .constants import LOGOUT_REASON_USER, NAMEID_ENTITY, NSMAP, STATUS_SUCCESS
 from .models import NameID
 from .xml import Element, format_datetime, qname
 
 
 def _message(
-    name: str, *, message_id: str, now: datetime, destination: str, issuer: str
+    name: str, *, message_id: str, now: datetime, destination: str | None, issuer: str
 ) -> Element:
     root = etree.Element(
         qname("samlp", name),
@@ -19,10 +19,11 @@ def _message(
             "ID": message_id,
             "Version": "2.0",
             "IssueInstant": format_datetime(now),
-            "Destination": destination,
         },
         {"samlp": NSMAP["samlp"], "saml": NSMAP["saml"]},
     )
+    if destination is not None:
+        root.set("Destination", destination)
     etree.SubElement(root, qname("saml", "Issuer")).text = issuer
     return root
 
@@ -34,18 +35,19 @@ def build_authn_request(
     destination: str,
     issuer: str,
     acs_url: str,
+    response_binding: str,
     name_id_format: str | None = None,
     authn_contexts: Sequence[str] = (),
     force_authn: bool = False,
     is_passive: bool = False,
     request_attributes: bool = False,
 ) -> Element:
-    """Build an AuthnRequest that asks for a response by HTTP-POST (Core 3.4.1)."""
+    """Build an AuthnRequest (Core 3.4.1)."""
     root = _message(
         "AuthnRequest", message_id=request_id, now=now, destination=destination, issuer=issuer
     )
     root.set("AssertionConsumerServiceURL", acs_url)
-    root.set("ProtocolBinding", BINDING_POST)
+    root.set("ProtocolBinding", response_binding)
     if force_authn:
         root.set("ForceAuthn", "true")
     if is_passive:
@@ -95,7 +97,12 @@ def build_logout_request(
 
 
 def build_logout_response(
-    *, response_id: str, now: datetime, destination: str, issuer: str, in_response_to: str
+    *,
+    response_id: str,
+    now: datetime,
+    destination: str | None,
+    issuer: str,
+    in_response_to: str,
 ) -> Element:
     """Build a successful LogoutResponse (Core 3.7.2)."""
     root = _message(
@@ -105,4 +112,15 @@ def build_logout_response(
     root[0].set("Format", NAMEID_ENTITY)
     status = etree.SubElement(root, qname("samlp", "Status"))
     etree.SubElement(status, qname("samlp", "StatusCode"), {"Value": STATUS_SUCCESS})
+    return root
+
+
+def build_artifact_resolve(
+    *, request_id: str, now: datetime, destination: str, issuer: str, artifact: str
+) -> Element:
+    """Build the request that exchanges an artifact for a message (Core 3.5.1)."""
+    root = _message(
+        "ArtifactResolve", message_id=request_id, now=now, destination=destination, issuer=issuer
+    )
+    etree.SubElement(root, qname("samlp", "Artifact")).text = artifact
     return root

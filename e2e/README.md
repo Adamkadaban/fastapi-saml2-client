@@ -5,10 +5,12 @@ These sign in with a real browser at a real identity provider.
 ## Keycloak on your machine
 
 ```bash
-docker run --rm -p 127.0.0.1:18080:8080 \
+docker run --rm --network host \
     -e KC_BOOTSTRAP_ADMIN_USERNAME=admin -e KC_BOOTSTRAP_ADMIN_PASSWORD=admin \
-    quay.io/keycloak/keycloak:26.8.4 start-dev
+    quay.io/keycloak/keycloak:26.8.4 start-dev --http-host=127.0.0.1 --http-port=18080
 ```
+
+It uses the host's network because Keycloak also connects to the application, which needs Linux.
 
 ```bash
 uv sync --group e2e

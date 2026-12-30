@@ -39,6 +39,7 @@ from .xml import (
     required_attribute,
     required_child,
     required_text,
+    serialize,
     text_of,
 )
 
@@ -54,6 +55,7 @@ class ReceiverPolicy:
     entity_id: str
     acs_url: str
     slo_url: str
+    slo_soap_url: str = ""
     keys: Sequence[KeyPair] = ()
     require_signed_assertions: bool = True
     require_signed_responses: bool = False
@@ -139,11 +141,19 @@ def validate_response(
     response_signed = is_signed(root)
     if response_signed:
         root = verify_element(root, idp.certificates)
-    elif policy.require_signed_responses:
+    covered = response_signed or message.authenticated
+    if policy.require_signed_responses and not covered:
         msg = "the response is not signed"
         raise SignatureError(msg)
 
-    _check_envelope(root, idp=idp, url=policy.acs_url, signed=response_signed)
+    _check_envelope(
+        root,
+        idp=idp,
+        url=policy.acs_url,
+        needs_issuer=response_signed,
+        # Bindings 3.4.5.2 and 3.5.5.2. An artifact is resolved at an address that we chose.
+        needs_destination=response_signed and not message.via_artifact,
+    )
     _check_in_response_to(root, expected)
     status = _status(root)
     if status != (STATUS_SUCCESS,):
@@ -157,7 +167,7 @@ def validate_response(
     assertion = _single_assertion(root, policy)
     if is_signed(assertion):
         assertion = verify_element(assertion, idp.certificates)
-    elif policy.require_signed_assertions or not response_signed:
+    elif policy.require_signed_assertions or not covered:
         msg = "the assertion is not signed"
         raise SignatureError(msg)
     return _validate_assertion(assertion, idp=idp, policy=policy, expected=expected, now=now)
@@ -169,19 +179,20 @@ def _expect_root(root: Element, name: str) -> None:
         raise MalformedMessageError(msg)
 
 
-def _check_envelope(root: Element, *, idp: IdPMetadata, url: str, signed: bool) -> None:
+def _check_envelope(
+    root: Element, *, idp: IdPMetadata, url: str, needs_issuer: bool, needs_destination: bool
+) -> None:
     _check_version(root)
     required_attribute(root, "ID")
     parse_datetime(required_attribute(root, "IssueInstant"))
     destination = root.get("Destination")
-    if destination != url and (destination or signed):
-        # A signed message must name its destination (Bindings 3.4.5.2 and 3.5.5.2).
+    if destination != url and (destination or needs_destination):
         msg = f"the message is addressed to {destination!r} instead of {url!r}"
         raise ValidationError(msg)
     issuer = optional_child(root, "saml", "Issuer")
     if issuer is not None:
         _check_issuer(issuer, idp)
-    elif signed or children(root, "saml", "EncryptedAssertion"):
+    elif needs_issuer or children(root, "saml", "EncryptedAssertion"):
         # Profiles 4.1.4.2 with errata E26 makes it mandatory in these cases.
         msg = f"{local_name(root)} does not contain Issuer"
         raise MalformedMessageError(msg)
@@ -446,24 +457,43 @@ def _attribute_value(value: Element) -> str | None:
 
 
 def _verify_logout(
-    message: InboundMessage, name: str, *, idp: IdPMetadata, policy: ReceiverPolicy, now: datetime
+    message: InboundMessage,
+    name: str,
+    *,
+    idp: IdPMetadata,
+    policy: ReceiverPolicy,
+    now: datetime,
+    by_soap: bool = False,
 ) -> tuple[Element, datetime]:
     """Authenticate a logout message by either its URL signature or its XML signature."""
     root = parse_xml(message.xml, max_bytes=policy.max_bytes)
     _expect_root(root, name)
     if not message.verify_detached(idp.certificates):
         root = verify_element(root, idp.certificates)
-    _check_envelope(root, idp=idp, url=policy.slo_url, signed=True)
+    _check_envelope(
+        root,
+        idp=idp,
+        url=policy.slo_soap_url if by_soap else policy.slo_url,
+        needs_issuer=True,
+        needs_destination=not by_soap,
+    )
     issued_at = parse_datetime(required_attribute(root, "IssueInstant"))
     _check_age(issued_at, policy, now)
     return root, issued_at
 
 
 def validate_logout_request(
-    message: InboundMessage, *, idp: IdPMetadata, policy: ReceiverPolicy, now: datetime
+    message: InboundMessage,
+    *,
+    idp: IdPMetadata,
+    policy: ReceiverPolicy,
+    now: datetime,
+    by_soap: bool = False,
 ) -> LogoutRequest:
     """Validate a LogoutRequest sent by the identity provider (Profiles 4.4.4.1)."""
-    root, issued_at = _verify_logout(message, "LogoutRequest", idp=idp, policy=policy, now=now)
+    root, issued_at = _verify_logout(
+        message, "LogoutRequest", idp=idp, policy=policy, now=now, by_soap=by_soap
+    )
     expires = datetime_attribute(root, "NotOnOrAfter")
     if expires is not None and _expired(expires, policy, now):
         msg = f"the logout request expired at {expires.isoformat()}"
@@ -472,6 +502,10 @@ def validate_logout_request(
     if name_id is None:
         msg = "LogoutRequest does not identify a user"
         raise MalformedMessageError(msg)
+    if name_id.sp_name_qualifier not in {None, policy.entity_id}:
+        # Without this, another application could pass on a request that was meant for it.
+        msg = f"the logout request is about a user of {name_id.sp_name_qualifier!r}"
+        raise ValidationError(msg)
     return LogoutRequest(
         request_id=required_attribute(root, "ID"),
         issued_at=issued_at,
@@ -488,3 +522,35 @@ def validate_logout_response(
     """Validate a LogoutResponse. The caller must check that it answers a known request."""
     root, _ = _verify_logout(message, "LogoutResponse", idp=idp, policy=policy, now=now)
     return LogoutResponse(required_attribute(root, "InResponseTo"), _status(root))
+
+
+def validate_artifact_response(
+    data: bytes, *, idp: IdPMetadata, policy: ReceiverPolicy, request_id: str, now: datetime
+) -> InboundMessage:
+    """Take the Response out of an ArtifactResponse (Core 3.5.2).
+
+    The Response still has to be validated. If the ArtifactResponse was signed, that signature
+    counts as one around the Response.
+    """
+    root = parse_xml(data, max_bytes=policy.max_bytes)
+    _expect_root(root, "ArtifactResponse")
+    signed = is_signed(root)
+    if signed:
+        root = verify_element(root, idp.certificates)
+    _check_envelope(root, idp=idp, url=policy.acs_url, needs_issuer=signed, needs_destination=False)
+    _check_age(parse_datetime(required_attribute(root, "IssueInstant")), policy, now)
+    if root.get("InResponseTo") != request_id:
+        msg = f"ArtifactResponse answers {root.get('InResponseTo')!r} instead of {request_id!r}"
+        raise ValidationError(msg)
+    status = _status(root)
+    if status != (STATUS_SUCCESS,):
+        msg = f"the artifact could not be resolved: {' / '.join(status)}"
+        raise ValidationError(msg)
+    response = optional_child(root, "samlp", "Response")
+    if response is None:
+        # Providers answer like this for artifacts that are unknown, expired or used.
+        msg = "the provider has no response for the artifact"
+        raise ValidationError(msg)
+    return InboundMessage(
+        "SAMLResponse", serialize(response), via_artifact=True, authenticated=signed
+    )
