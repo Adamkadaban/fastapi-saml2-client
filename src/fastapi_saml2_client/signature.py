@@ -121,6 +121,8 @@ def _verify_with(document: bytes, certificate: x509.Certificate) -> Element | No
         # Certificates in SAML metadata only carry keys, and their expiry must be ignored
         # (Metadata Interoperability Profile 2.6.1).
         verification_time=certificate.not_valid_before_utc,
+        # SAML defines none, so an ML-DSA signature with one was made for something else.
+        signature_context=b"",
     )
     result = XMLVerifier().verify(
         document, x509_cert=certificate, id_attribute="ID", expect_config=config

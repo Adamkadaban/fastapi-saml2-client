@@ -143,6 +143,7 @@ def validate_response(
     """
     root = parse_xml(message.xml, max_bytes=policy.max_bytes)
     _expect_root(root, "Response")
+    received = root
     response_signed = is_signed(root)
     if response_signed:
         root = verify_element(root, idp.certificates)
@@ -169,12 +170,16 @@ def validate_response(
             status, None if message_element is None else text_of(message_element)
         )
 
-    assertion = _single_assertion(root, policy)
+    # The canonical copy lacks namespaces that only the assertion's own signature needs, so that one
+    # is verified as it was received. Without one, only the copy is covered.
+    assertion = _single_assertion(received, policy)
     if is_signed(assertion):
         assertion = verify_element(assertion, idp.certificates)
     elif policy.require_signed_assertions or not covered:
         msg = "the assertion is not signed"
         raise SignatureError(msg)
+    elif response_signed:
+        assertion = _single_assertion(root, policy)
     return _validate_assertion(assertion, idp=idp, policy=policy, expected=expected, now=now)
 
 
@@ -345,8 +350,10 @@ def _check_confirmation_data(
     if recipient != policy.acs_url:
         msg = f"the recipient is {recipient!r} instead of {policy.acs_url!r}"
         raise ValidationError(msg)
-    if data.get("NotBefore") is not None:
-        msg = "bearer confirmation must not contain NotBefore"
+    # Not allowed here, but some providers send it anyway.
+    not_before = datetime_attribute(data, "NotBefore")
+    if not_before is not None and now + policy.clock_skew < not_before:
+        msg = f"the confirmation is not valid before {not_before.isoformat()}"
         raise ValidationError(msg)
     expires = parse_datetime(required_attribute(data, "NotOnOrAfter"))
     if _expired(expires, policy, now):
@@ -421,8 +428,10 @@ def _name_id(parent: Element, policy: ReceiverPolicy) -> NameID | None:
         plain = _decrypt(encrypted, "NameID", policy)
     if plain is None:
         return None
+    required_text(plain)
     return NameID(
-        value=required_text(plain),
+        # Exactly as it was signed, because "admin " is not the same user as "admin".
+        value=plain.text or "",
         format=plain.get("Format"),
         name_qualifier=plain.get("NameQualifier"),
         sp_name_qualifier=plain.get("SPNameQualifier"),
@@ -458,8 +467,8 @@ def _attribute_value(value: Element) -> str | None:
         return value.text or ""
     # eduPersonTargetedID wraps its value in a NameID. Other structured values have no agreed
     # meaning as text, so they are skipped rather than flattened into something misleading.
-    if len(value) == 1 and value[0].tag == f"{{{NS_SAML}}}NameID":
-        return text_of(value[0])
+    if len(value) == 1 and value[0].tag == f"{{{NS_SAML}}}NameID" and len(value[0]) == 0:
+        return value[0].text or ""
     return None
 
 

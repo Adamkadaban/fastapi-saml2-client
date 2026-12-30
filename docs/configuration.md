@@ -91,6 +91,31 @@ user's browser. It only works if its server can reach your application, so set `
 3. Move the new one to the front.
 4. Remove the old one once nothing is encrypted to it anymore.
 
+## Post-quantum cryptography
+
+A large quantum computer could break RSA and ECDSA. Nobody has one, but traffic that is recorded today could be
+decrypted once someone does, so the connections matter first and the signatures later.
+
+**Connections.** When your application contacts the provider, it uses ML-KEM if Python has OpenSSL 3.5 or later and the
+provider supports it. Browsers do the same, so turn on `X25519MLKEM768` in the web server or proxy in front of your
+application.
+
+**Signatures.** ML-DSA works for your keys and for the provider's. None of the providers below support it for SAML yet,
+and the names of the algorithms come from an
+[Internet-Draft](https://datatracker.ietf.org/doc/draft-eastlake-rfc9231bis-xmlsec-uris/) that can still change, so keep
+RSA until your provider asks for something else. This creates a key with OpenSSL 3.5:
+
+```bash
+openssl genpkey -algorithm ML-DSA-65 -provparam ml-dsa.output_formats=seed-only -out saml.key
+openssl req -x509 -key saml.key -days 3650 -subj "/CN=app.example.edu" -out saml.pem
+```
+
+The signatures are large, and make a redirect about 5,000 characters long. Set `authn_request_binding="post"` if a server
+refuses that. Put an RSA key second in `keys` if you want encrypted assertions.
+
+**Encryption.** Assertions can only be encrypted to RSA keys. There is a name for ML-KEM, but no agreement yet on how to
+get from it to the key that encrypts the assertion. The connection already protects assertions on their way.
+
 ## Several identity providers
 
 Create one client per provider, and give each its own `prefix` and the provider's `idp_entity_id`. Without
@@ -122,7 +147,8 @@ async def anyone(
 ```
 
 Check `user.idp_entity_id` before you trust an identifier, since two providers can use the same one for different
-people.
+people. The same goes for values with a scope, such as `eduPersonPrincipalName` and `eduPersonScopedAffiliation`. Nothing
+stops a provider from sending `dean@university.example`, so check that the part after the `@` belongs to it.
 
 ## Attributes
 
@@ -141,6 +167,8 @@ Keycloak, Shibboleth, Entra ID, Okta and AD FS have been tested. The part about 
 
 Importing the metadata as a client is enough. Leave "Sign documents" on, because Keycloak doesn't sign logout messages
 without it and they get refused. It sends no attributes such as email until you add mappers for them.
+
+Your key has to be RSA, because Keycloak 26.8 refuses everything that is signed with ECDSA.
 
 Turn "Front channel logout" off if an administrator should be able to end sessions in your application. Keycloak only
 contacts it directly then.

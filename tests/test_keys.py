@@ -1,9 +1,11 @@
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, mldsa, rsa
+from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 from cryptography.hazmat.primitives.serialization import (
     BestAvailableEncryption,
     Encoding,
@@ -12,10 +14,13 @@ from cryptography.hazmat.primitives.serialization import (
 )
 from cryptography.x509.oid import NameOID
 from lxml import etree
+from signxml import CanonicalizationMethod, SignatureMethod, XMLSigner
 
 from fastapi_saml2_client import ConfigurationError, KeyPair, SignatureError
-from fastapi_saml2_client.keys import SIGNATURE_ALGORITHMS, sign_bytes, verify_bytes
+from fastapi_saml2_client.keys import ECDSA_SHA256, SIGNATURE_ALGORITHMS, sign_bytes, verify_bytes
 from fastapi_saml2_client.signature import sign_element, verify_element
+
+HASHED = rsa.RSAPrivateKey | ec.EllipticCurvePrivateKey
 
 
 def certificate(key, *, days: int = 1) -> x509.Certificate:
@@ -29,8 +34,11 @@ def certificate(key, *, days: int = 1) -> x509.Certificate:
         .serial_number(1)
         .not_valid_before(start)
         .not_valid_after(start + timedelta(days=days))
-        .sign(key, None if isinstance(key, ed25519.Ed25519PrivateKey) else hashes.SHA256())
+        .sign(key, hashes.SHA256() if isinstance(key, HASHED) else None)
     )
+
+
+C14N = CanonicalizationMethod.EXCLUSIVE_XML_CANONICALIZATION_1_0
 
 
 def pem(key, password: bytes | None = None) -> bytes:
@@ -45,6 +53,9 @@ KEYS = {
         curve.name: ec.generate_private_key(curve)
         for curve in (ec.SECP256R1(), ec.SECP384R1(), ec.SECP521R1())
     },
+    "ml-dsa-44": mldsa.MLDSA44PrivateKey.generate(),
+    "ml-dsa-65": mldsa.MLDSA65PrivateKey.generate(),
+    "ml-dsa-87": mldsa.MLDSA87PrivateKey.generate(),
 }
 
 
@@ -52,7 +63,8 @@ KEYS = {
 @pytest.mark.parametrize("algorithm", sorted(SIGNATURE_ALGORITHMS))
 def test_every_algorithm(name, algorithm):
     key = KEYS[name]
-    if ("ecdsa" in algorithm) == (name == "rsa"):
+    family = "ecdsa" if name.startswith("secp") else name
+    if family not in algorithm:
         with pytest.raises(ConfigurationError, match="does not match"):
             sign_bytes(key, algorithm, b"data")
         with pytest.raises(SignatureError, match="not acceptable"):
@@ -63,6 +75,38 @@ def test_every_algorithm(name, algorithm):
     for data, bad in ((b"other", signature), (b"data", signature[:-1])):
         with pytest.raises(SignatureError):
             verify_bytes(key.public_key(), algorithm, data, bad)
+
+
+def test_ecdsa_encodings():
+    """Java and OpenSSL use DER where XML signatures have two plain numbers."""
+    key, data = KEYS["secp256r1"], b"data"
+    key.public_key().verify(sign_bytes(key, ECDSA_SHA256, data), data, ec.ECDSA(hashes.SHA256()))
+    der = key.sign(data, ec.ECDSA(hashes.SHA256()))
+    verify_bytes(key.public_key(), ECDSA_SHA256, data, der)
+    plain = b"".join(number.to_bytes(32, "big") for number in decode_dss_signature(der))
+    verify_bytes(key.public_key(), ECDSA_SHA256, data, plain)
+    with pytest.raises(SignatureError, match="does not match"):
+        verify_bytes(key.public_key(), ECDSA_SHA256, data, plain[::-1])
+
+
+def test_ml_dsa_signature_from_libxmlsec():
+    """Made with xmlsec1 1.3.14 and an OpenSSL key, so that we don't only test against ourselves."""
+    files = Path(__file__).parent / "ml-dsa"
+    cert = x509.load_pem_x509_certificate((files / "certificate.pem").read_bytes())
+    text = (files / "signed-by-libxmlsec.xml").read_text()
+    assert verify_element(etree.fromstring(text), [cert]).get("ID") == "_logout"
+    with pytest.raises(SignatureError):
+        verify_element(etree.fromstring(text.replace("albert@", "admin@")), [cert])
+
+
+def test_ml_dsa_signature_for_another_purpose():
+    key = KEYS["ml-dsa-65"]
+    message = etree.fromstring('<a ID="_1" xmlns="urn:x">text</a>')
+    signed = XMLSigner(
+        signature_algorithm=SignatureMethod.ML_DSA_65, c14n_algorithm=C14N, signature_context=b"tls"
+    ).sign(message, key=key, cert=[certificate(key)], reference_uri="#_1", id_attribute="ID")
+    with pytest.raises(SignatureError, match="does not match the expected signature context"):
+        verify_element(signed, [certificate(key)])
 
 
 @pytest.mark.parametrize("name", KEYS)
@@ -93,7 +137,7 @@ def test_loading(tmp_path):
         (RSA, rsa.generate_private_key(65537, 2048), "does not belong"),
         (rsa.generate_private_key(65537, 1024), None, "at least 2048 bits"),  # noqa: S505
         (ec.generate_private_key(ec.SECP224R1()), None, "at least 256"),
-        (ed25519.Ed25519PrivateKey.generate(), None, "must be RSA or ECDSA"),
+        (ed25519.Ed25519PrivateKey.generate(), None, "must be RSA, ECDSA or ML-DSA"),
     ],
 )
 def test_unsuitable_keys(key, cert_key, error):

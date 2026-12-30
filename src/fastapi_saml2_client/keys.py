@@ -7,14 +7,11 @@ from pathlib import Path
 from typing import Final, NoReturn, Self
 
 from cryptography import x509
-from cryptography.exceptions import InvalidSignature
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
+from cryptography.hazmat.primitives.asymmetric import ec, mldsa, padding, rsa
 from cryptography.hazmat.primitives.asymmetric.types import CertificatePublicKeyTypes
-from cryptography.hazmat.primitives.asymmetric.utils import (
-    decode_dss_signature,
-    encode_dss_signature,
-)
+from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 from cryptography.hazmat.primitives.serialization import (
     Encoding,
     PublicFormat,
@@ -24,8 +21,10 @@ from cryptography.x509.oid import NameOID
 
 from .errors import ConfigurationError, SignatureError
 
-PrivateKey = rsa.RSAPrivateKey | ec.EllipticCurvePrivateKey
-PublicKey = rsa.RSAPublicKey | ec.EllipticCurvePublicKey
+MLDSAPrivateKey = mldsa.MLDSA44PrivateKey | mldsa.MLDSA65PrivateKey | mldsa.MLDSA87PrivateKey
+MLDSAPublicKey = mldsa.MLDSA44PublicKey | mldsa.MLDSA65PublicKey | mldsa.MLDSA87PublicKey
+PrivateKey = rsa.RSAPrivateKey | ec.EllipticCurvePrivateKey | MLDSAPrivateKey
+PublicKey = rsa.RSAPublicKey | ec.EllipticCurvePublicKey | MLDSAPublicKey
 _Digest = Callable[[], hashes.HashAlgorithm]
 
 MIN_RSA_BITS: Final = 2048
@@ -33,6 +32,7 @@ MIN_EC_BITS: Final = 256
 
 _MORE: Final = "http://www.w3.org/2001/04/xmldsig-more#"
 _MORE_2007: Final = "http://www.w3.org/2007/05/xmldsig-more#"
+_MORE_2026: Final = "http://www.w3.org/2026/08/xmldsig-more#"
 
 RSA_SHA256: Final = f"{_MORE}rsa-sha256"
 ECDSA_SHA256: Final = f"{_MORE}ecdsa-sha256"
@@ -52,9 +52,13 @@ _ECDSA: Final[dict[str, _Digest]] = {
     f"{_MORE}ecdsa-sha384": hashes.SHA384,
     f"{_MORE}ecdsa-sha512": hashes.SHA512,
 }
-RSA_ALGORITHMS: Final = frozenset({*_RSA_PKCS1, *_RSA_PSS})
-ECDSA_ALGORITHMS: Final = frozenset(_ECDSA)
-SIGNATURE_ALGORITHMS: Final = RSA_ALGORITHMS | ECDSA_ALGORITHMS
+# Post-quantum signatures, with the names from draft-eastlake-rfc9231bis-xmlsec-uris (3.3.15).
+_ML_DSA: Final[dict[str, tuple[type, type]]] = {
+    f"{_MORE_2026}ml-dsa-44": (mldsa.MLDSA44PrivateKey, mldsa.MLDSA44PublicKey),
+    f"{_MORE_2026}ml-dsa-65": (mldsa.MLDSA65PrivateKey, mldsa.MLDSA65PublicKey),
+    f"{_MORE_2026}ml-dsa-87": (mldsa.MLDSA87PrivateKey, mldsa.MLDSA87PublicKey),
+}
+SIGNATURE_ALGORITHMS: Final = frozenset({*_RSA_PKCS1, *_RSA_PSS, *_ECDSA, *_ML_DSA})
 """Accepted signature algorithms. SHA-1, DSA and HMAC are deliberately absent."""
 
 
@@ -64,7 +68,12 @@ def check_public_key(key: object) -> PublicKey:
         return key
     if isinstance(key, ec.EllipticCurvePublicKey) and key.key_size >= MIN_EC_BITS:
         return key
-    msg = f"keys must be RSA of at least {MIN_RSA_BITS} bits or ECDSA of at least {MIN_EC_BITS}"
+    if isinstance(key, MLDSAPublicKey):
+        return key
+    msg = (
+        f"keys must be RSA of at least {MIN_RSA_BITS} bits, ECDSA of at least {MIN_EC_BITS} "
+        "or ML-DSA"
+    )
     raise ConfigurationError(msg)
 
 
@@ -76,9 +85,11 @@ def sign_bytes(key: PrivateKey, algorithm: str, data: bytes) -> bytes:
         digest = _RSA_PSS[algorithm]()
         return key.sign(data, _pss(digest), digest)
     if isinstance(key, ec.EllipticCurvePrivateKey) and algorithm in _ECDSA:
-        r, s = decode_dss_signature(key.sign(data, ec.ECDSA(_ECDSA[algorithm]())))
-        size = (key.key_size + 7) // 8
-        return r.to_bytes(size, "big") + s.to_bytes(size, "big")
+        # The specification leaves the encoding open. Java, and with it Shibboleth, only knows this
+        # one.
+        return key.sign(data, ec.ECDSA(_ECDSA[algorithm]()))
+    if isinstance(key, MLDSAPrivateKey) and isinstance(key, _ML_DSA.get(algorithm, ())):
+        return key.sign(data)
     msg = f"signature algorithm {algorithm} does not match the configured key"
     raise ConfigurationError(msg)
 
@@ -93,10 +104,13 @@ def verify_bytes(key: PublicKey, algorithm: str, data: bytes, signature: bytes) 
             key.verify(signature, data, _pss(digest), digest)
         elif isinstance(key, ec.EllipticCurvePublicKey) and algorithm in _ECDSA:
             size = (key.key_size + 7) // 8
-            # A wrong length is caught here, because the halves would otherwise be misread.
-            _check_length(signature, 2 * size)
-            r, s = (int.from_bytes(half, "big") for half in (signature[:size], signature[size:]))
-            key.verify(encode_dss_signature(r, s), data, ec.ECDSA(_ECDSA[algorithm]()))
+            if len(signature) == 2 * size:
+                # Others use the encoding of XML signatures, which is just the two numbers.
+                halves = signature[:size], signature[size:]
+                signature = encode_dss_signature(*(int.from_bytes(half, "big") for half in halves))
+            key.verify(signature, data, ec.ECDSA(_ECDSA[algorithm]()))
+        elif isinstance(key, MLDSAPublicKey) and isinstance(key, _ML_DSA.get(algorithm, ())):
+            key.verify(signature, data)
         else:
             _reject_algorithm(algorithm)
     except InvalidSignature as exc:
@@ -107,12 +121,6 @@ def verify_bytes(key: PublicKey, algorithm: str, data: bytes, signature: bytes) 
 def _reject_algorithm(algorithm: str) -> NoReturn:
     msg = f"signature algorithm {algorithm!r} is not acceptable for this key"
     raise SignatureError(msg)
-
-
-def _check_length(signature: bytes, expected: int) -> None:
-    if len(signature) != expected:
-        msg = f"expected a signature of {expected} bytes but received {len(signature)}"
-        raise SignatureError(msg)
 
 
 def _pss(digest: hashes.HashAlgorithm) -> padding.PSS:
@@ -146,11 +154,11 @@ class KeyPair:
         try:
             key = load_pem_private_key(_to_bytes(private_key), password)
             cert = x509.load_pem_x509_certificate(_to_bytes(certificate))
-        except (ValueError, TypeError) as exc:
+        except (ValueError, TypeError, UnsupportedAlgorithm) as exc:
             msg = f"could not load the key pair: {exc}"
             raise ConfigurationError(msg) from exc
-        if not isinstance(key, rsa.RSAPrivateKey | ec.EllipticCurvePrivateKey):
-            msg = "SAML keys must be RSA or ECDSA"
+        if not isinstance(key, PrivateKey):
+            msg = "SAML keys must be RSA, ECDSA or ML-DSA"
             raise ConfigurationError(msg)
         return cls(key, cert)
 
@@ -185,7 +193,10 @@ class KeyPair:
 
     @property
     def signature_algorithm(self) -> str:
-        """The SHA-256 signature algorithm that fits the key type."""
+        """The signature algorithm that fits the key type, with SHA-256 if it needs a hash."""
+        for algorithm, types in _ML_DSA.items():
+            if isinstance(self.private_key, types):
+                return algorithm
         return RSA_SHA256 if isinstance(self.private_key, rsa.RSAPrivateKey) else ECDSA_SHA256
 
     @property
