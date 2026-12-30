@@ -46,3 +46,38 @@ For Shibboleth, add `METADATA_URL=https://shibboleth.example.edu/idp/shibboleth`
 ```bash
 SHIBBOLETH=1 uv run pytest e2e
 ```
+
+## Entra ID
+
+This needs the Azure CLI, signed in with an account that can manage applications and users. It creates a temporary
+application and user, and `delete` removes both for good.
+
+```bash
+uv run --group e2e python e2e/entra.py create /tmp/entra.json
+ENTRA_STATE=/tmp/entra.json uv run --group e2e pytest e2e
+uv run --group e2e python e2e/entra.py delete /tmp/entra.json
+```
+
+If the tenant makes new users set up multi-factor authentication, the test stops there.
+
+## AD FS
+
+`deploy/adfs.ps1` sets up a new Windows Server and explains the steps before it. It needs the metadata of three
+applications. To get it, start the application in `e2e`:
+
+```bash
+APP_URL=https://localhost:18000 SAML_SETTINGS='{"reauth": {"publish_encryption_keys": false}}' \
+    uv run --group e2e uvicorn app:app --port 18000
+```
+
+Then download it, and copy the files to the server:
+
+```bash
+for app in basic strict reauth; do curl -s http://localhost:18000/$app/saml/metadata -o $app.xml; done
+```
+
+Stop the application again, and run the tests. Your machine has to reach port 443 of the server.
+
+```bash
+ADFS_ADDRESS=192.0.2.1 ADFS_PASSWORD=... uv run --group e2e pytest e2e
+```

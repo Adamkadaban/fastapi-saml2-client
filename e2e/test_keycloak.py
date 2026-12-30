@@ -10,7 +10,10 @@ from playwright.sync_api import Page, expect
 
 pytestmark = [
     pytest.mark.usefixtures("keycloak"),
-    pytest.mark.skipif("SHIBBOLETH" in os.environ, reason="the application uses Shibboleth"),
+    pytest.mark.skipif(
+        bool({"SHIBBOLETH", "ENTRA_STATE", "ADFS_ADDRESS"} & os.environ.keys()),
+        reason="uses another provider",
+    ),
 ]
 
 

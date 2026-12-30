@@ -59,6 +59,8 @@ Python 3.11 or later is required. Add the `redis` extra if you run more than one
    SAML2Settings(..., keys=(KeyPair.from_files("saml.key", "saml.pem"),))
    ```
 
+   AD FS needs one more setting once you have a key. See the [notes](docs/configuration.md#ad-fs).
+
 2. Start the application and give `https://app.example.edu/saml/metadata` to the identity provider. In Keycloak, that's
    Clients, then Import client.
 
@@ -135,7 +137,8 @@ their errata. These parts are missing:
   identity that was signed.
 - A [TLA+ model](formal/) covers replays, login CSRF and logout with several workers. It checks the design up to a small
   size, and that removing a defense breaks it. It isn't a proof about the Python code.
-- [Browser tests](e2e/) run against Keycloak 26.8 and Shibboleth 5.3. Other providers haven't been tested.
+- [Browser tests](e2e/) run against Keycloak 26.8, Shibboleth 5.3, Microsoft Entra ID and AD FS on Windows Server 2025.
+  Only the Keycloak ones run in CI. Other providers haven't been tested.
 
 It hasn't had an independent security audit. [docs/security.md](docs/security.md) explains what it protects against and
 what is left to you.

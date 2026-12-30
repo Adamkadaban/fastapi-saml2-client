@@ -95,7 +95,7 @@ addresses get reassigned, and Shibboleth's default NameID is different every tim
 
 ## Notes on providers
 
-Only Keycloak and Shibboleth have been tested. The rest comes from documentation.
+Keycloak, Shibboleth, Entra ID and AD FS have been tested. The part about InCommon comes from its documentation.
 
 ### Keycloak
 
@@ -111,7 +111,31 @@ The default security settings work. Whoever runs it has to load your metadata an
 Set `idp_metadata_url` to `https://mdq.incommon.org/entities/` followed by the URL-encoded entity ID, and put the
 federation's signing certificate in `idp_metadata_certificates`.
 
+### Entra ID
+
+Create an enterprise application, choose "Integrate any other application you don't find in the gallery", and set up
+SAML with the URLs that end in `/acs` and `/slo`. Then use its values:
+
+- `entity_id` is the identifier you entered there, such as `api://` followed by the application ID.
+- `idp_metadata_url` is the "App Federation Metadata Url".
+
+A new application can sign with a key that isn't in its metadata yet, so logins may fail for the first minute or so.
+`user.email` is `None` for accounts that have no email address.
+
+Entra ID only encrypts if you upload a certificate. It uses AES-CBC then, so you also need `allow_cbc_encryption=True`.
+
 ### AD FS
 
-It encrypts as soon as your metadata has an encryption key, and may use AES-CBC. Set `publish_encryption_keys=False` or
-`allow_cbc_encryption=True`.
+It encrypts as soon as your metadata has an encryption key, and it uses AES-CBC, so every login fails until you either
+set `allow_cbc_encryption=True`, or set `publish_encryption_keys=False` and import the metadata again. The second one is
+simpler if TLS is enough for you.
+
+Your application has to use HTTPS, even for testing. AD FS also checks whether your certificate was revoked, which can't
+work with a self-signed one:
+
+```powershell
+Set-AdfsRelyingPartyTrust -TargetName "your application" `
+    -SigningCertificateRevocationCheck None -EncryptionCertificateRevocationCheck None
+```
+
+It sends no attributes and no NameID until you add claim rules. Single logout needs the NameID.
