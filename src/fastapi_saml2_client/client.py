@@ -7,7 +7,7 @@ import logging
 import math
 import re
 import secrets
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Final, TypeVar
 from urllib.parse import quote
@@ -106,6 +106,15 @@ class _PendingLogin(pydantic.BaseModel):
     authn_contexts: tuple[str, ...]
 
 
+class _PendingLogout(pydantic.BaseModel):
+    """A logout that was sent to the identity provider and has not been answered yet."""
+
+    idp_entity_id: str
+    name_id: str
+    session_index: str | None
+    issued_at: int
+
+
 class SAML2Client:
     """A SAML 2.0 service provider for a FastAPI application.
 
@@ -163,6 +172,7 @@ class SAML2Client:
         self._on_error = on_error
         self._clock = clock
         self._http_client = http_client
+        self._provider = settings.idp_entity_id or settings.idp_metadata_url or ""
         self._metadata = metadata_source or self._configured_metadata(http_client)
         self._entity_id = settings.effective_entity_id
         self._policy = ReceiverPolicy(
@@ -199,6 +209,7 @@ class SAML2Client:
                 signing_certificates=settings.idp_metadata_certificates,
                 max_bytes=settings.max_metadata_bytes,
             )
+            self._provider = metadata.entity_id
             return StaticMetadata(metadata, clock=self._clock)
         return RemoteMetadata(
             settings.idp_metadata_url or "",
@@ -535,10 +546,11 @@ class SAML2Client:
         if await self._is_revoked(login.user):
             msg = "the identity provider logged the user out before the assertion arrived"
             raise ValidationError(msg)
-        lifetime = self._session_seconds(login.user, now)
         if self._on_login is not None:
             await self._on_login(request, login.user)
 
+        # Only now, because the hook can take a while and must not lengthen the session.
+        lifetime = self._session_seconds(login.user, self._clock())
         token = secrets.token_urlsafe(32)
         await self._store.set(
             self._session_key(token), login.user.model_dump_json().encode(), lifetime
@@ -644,14 +656,23 @@ class SAML2Client:
         if user.not_on_or_after is not None:
             # A provider clock that runs behind may have ended the session within the skew.
             lifetime = min(lifetime, user.not_on_or_after + self.settings.clock_skew - now)
+            if lifetime <= timedelta(0):
+                msg = "the provider's session ended while the login was being processed"
+                raise ValidationError(msg)
         return _seconds(lifetime)
 
     # Sessions
 
     def _session_key(self, token: str) -> str:
         # Tied to this client, so that a session from one provider is worth nothing at a client
-        # that trusts another one, even if both share a store.
-        return _key("session", self._policy.acs_url, token)
+        # that trusts another one, even if both share a store. The provider is part of it so that
+        # its sessions end when this client is switched to another one.
+        return _key("session", self._policy.acs_url, self._provider, token)
+
+    def _logout_key(self, idp_entity_id: str, name_id: str, scope: str | list[str]) -> str:
+        # Tied to this client as well. Another one may keep its records for less time, and its
+        # provider has no say over sessions here.
+        return _key("logged-out", self._policy.acs_url, idp_entity_id, name_id, scope)
 
     async def _load_session(self, token: str | None) -> SAMLUser | None:
         if not token:
@@ -679,22 +700,32 @@ class SAML2Client:
         # of its user ends it.
         session = _ANY_SESSION if user.session_index is None else [user.session_index]
         for scope in (_ALL_SESSIONS, session):
-            key = _logout_key(user.idp_entity_id, user.name_id.value, scope)
+            key = self._logout_key(user.idp_entity_id, user.name_id.value, scope)
             logged_out_at = await self._store.get(key)
             if logged_out_at is not None and int(logged_out_at) >= _epoch(user.issued_at):
                 return True
         return False
 
-    async def _revoke(self, idp: IdPMetadata, request: LogoutRequest) -> None:
+    async def _revoke(
+        self, idp_entity_id: str, name_id: str, session_indexes: Sequence[str], issued_at: int
+    ) -> None:
         settings = self.settings
         # Long enough to outlive every session and every assertion that the logout applies to.
         ttl = _seconds(
             settings.session_lifetime + settings.max_message_age + 3 * settings.clock_skew
         )
-        indexes = [[index] for index in request.session_indexes]
+        indexes = [[index] for index in session_indexes]
         for scope in [_ANY_SESSION, *indexes] if indexes else [_ALL_SESSIONS]:
-            key = _logout_key(idp.entity_id, request.name_id.value, scope)
-            await self._store.set_max(key, _epoch(request.issued_at), ttl)
+            key = self._logout_key(idp_entity_id, name_id, scope)
+            await self._store.set_max(key, issued_at, ttl)
+
+    async def _revoke_requested(self, idp: IdPMetadata, request: LogoutRequest) -> None:
+        await self._revoke(
+            idp.entity_id,
+            request.name_id.value,
+            request.session_indexes,
+            _epoch(request.issued_at),
+        )
 
     # Logout
 
@@ -711,7 +742,9 @@ class SAML2Client:
             response = None
         if response is None:
             response = self._logged_out()
-        self._delete_session_cookie(response)
+        if token:
+            # A form on another site gets here without the cookie, and must not remove it either.
+            self._delete_session_cookie(response)
         return response
 
     async def _request_logout(self, user: SAMLUser) -> Response | None:
@@ -726,7 +759,17 @@ class SAML2Client:
             return None
         request_id = new_id()
         now = self._clock()
-        await self._store.set(_key("logout", request_id), b"1", _seconds(_LOGOUT_LIFETIME))
+        pending = _PendingLogout(
+            idp_entity_id=idp.entity_id,
+            name_id=user.name_id.value,
+            session_index=user.session_index,
+            issued_at=_epoch(now),
+        )
+        await self._store.set(
+            _key("logout", request_id),
+            pending.model_dump_json().encode(),
+            _seconds(_LOGOUT_LIFETIME),
+        )
         message = build_logout_request(
             request_id=request_id,
             now=now,
@@ -771,7 +814,7 @@ class SAML2Client:
                     message, idp=idp, policy=self._policy, now=now, by_soap=True
                 ),
             )
-            await self._revoke(idp, logout)
+            await self._revoke_requested(idp, logout)
         except SAMLError as exc:
             _log_failure(request, exc)
             body, status = soap.fault("The request was not accepted."), 500
@@ -793,11 +836,21 @@ class SAML2Client:
             idp,
             lambda idp: validate_logout_response(message, idp=idp, policy=self._policy, now=now),
         )
-        if await self._store.pop(_key("logout", answer.in_response_to)) is None:
+        stored = await self._store.pop(_key("logout", answer.in_response_to))
+        if stored is None:
             msg = f"logout {answer.in_response_to!r} is unknown, expired or already complete"
             raise ReplayError(msg)
+        pending = _PendingLogout.model_validate_json(stored)
         if not answer.succeeded:
             logger.warning("Single logout was incomplete: %s", " / ".join(answer.status))
+        elif pending.session_index is not None:
+            # The provider's session is over, so nothing else that came from it may go on here.
+            await self._revoke(
+                pending.idp_entity_id,
+                pending.name_id,
+                (pending.session_index,),
+                pending.issued_at,
+            )
         return self._logged_out()
 
     async def _answer_logout(
@@ -811,7 +864,7 @@ class SAML2Client:
             idp,
             lambda idp: validate_logout_request(message, idp=idp, policy=self._policy, now=now),
         )
-        await self._revoke(idp, request)
+        await self._revoke_requested(idp, request)
         endpoint = idp.slo_endpoint(*bindings)
         if endpoint is None:
             return self._logged_out()
@@ -904,10 +957,6 @@ def _digest(value: str) -> str:
 def _key(kind: str, *parts: str | list[str]) -> str:
     """Build a store key. Hashing keeps session tokens and user identifiers out of the store."""
     return f"{kind}:{_digest(json.dumps(parts))}"
-
-
-def _logout_key(idp_entity_id: str, name_id: str, scope: str | list[str]) -> str:
-    return _key("logged-out", idp_entity_id, name_id, scope)
 
 
 def _requested_path(request: Request) -> str:

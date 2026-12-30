@@ -255,6 +255,16 @@ class TestXml:
         siblings = '<b xmlns:x="urn:x" xmlns:y="urn:y"/>' * 500
         assert len(parse_xml(f"<a>{siblings}</a>".encode(), max_bytes=LIMIT)) == 500
 
+    def test_namespaces_and_attributes_stay_small(self):
+        """Canonicalization repeats a namespace on every element, so 120 KB can become 500 MB."""
+        for name in ("a", "b"):
+            data = f'<a><{name} xmlns:q="urn:{"x" * 300}"><q:y/></{name}></a>'
+            with pytest.raises(MalformedMessageError, match="namespace is longer than 256"):
+                parse_xml(data.encode(), max_bytes=LIMIT)
+        attributes = " ".join(f'a{i}=""' for i in range(101))
+        with pytest.raises(MalformedMessageError, match="more than 100 attributes"):
+            parse_xml(f"<a><b {attributes}/></a>".encode(), max_bytes=LIMIT)
+
     def test_size_limit(self):
         assert parse_xml(b"<a/>", max_bytes=4) is not None
         with pytest.raises(MalformedMessageError, match="larger than"):

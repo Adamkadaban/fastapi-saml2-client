@@ -420,6 +420,7 @@ def _name_id(parent: Element, policy: ReceiverPolicy) -> NameID | None:
         format=plain.get("Format"),
         name_qualifier=plain.get("NameQualifier"),
         sp_name_qualifier=plain.get("SPNameQualifier"),
+        sp_provided_id=plain.get("SPProvidedID"),
     )
 
 

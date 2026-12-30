@@ -57,6 +57,7 @@ class NameID(_Model):
     format: str | None = None
     name_qualifier: str | None = None
     sp_name_qualifier: str | None = None
+    sp_provided_id: str | None = None
 
 
 class SAMLUser(_Model):

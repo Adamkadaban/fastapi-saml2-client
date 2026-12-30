@@ -5,7 +5,13 @@ from datetime import datetime
 
 from lxml import etree
 
-from .constants import LOGOUT_REASON_USER, NAMEID_ENTITY, NSMAP, STATUS_SUCCESS
+from .constants import (
+    LOGOUT_REASON_USER,
+    NAMEID_ENTITY,
+    NAMEID_TRANSIENT,
+    NSMAP,
+    STATUS_SUCCESS,
+)
 from .models import NameID
 from .xml import Element, format_datetime, qname
 
@@ -54,7 +60,10 @@ def build_authn_request(
         root.set("IsPassive", "true")
     if request_attributes:
         root.set("AttributeConsumingServiceIndex", "0")
-    policy = etree.SubElement(root, qname("samlp", "NameIDPolicy"), {"AllowCreate": "true"})
+    policy = etree.SubElement(root, qname("samlp", "NameIDPolicy"))
+    if name_id_format != NAMEID_TRANSIENT:
+        # Transient identifiers are always new, and errata E14 forbids it for them.
+        policy.set("AllowCreate", "true")
     if name_id_format:
         policy.set("Format", name_id_format)
     if authn_contexts:
@@ -88,6 +97,7 @@ def build_logout_request(
         ("Format", name_id.format),
         ("NameQualifier", name_id.name_qualifier),
         ("SPNameQualifier", name_id.sp_name_qualifier),
+        ("SPProvidedID", name_id.sp_provided_id),
     ):
         if value is not None:
             element.set(attribute, value)

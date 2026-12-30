@@ -50,6 +50,29 @@ def test_accepts_a_correct_response(idp, spec, validate):
     assert result.assertion_id == "_assertion"
 
 
+@pytest.mark.parametrize(
+    ("name", "attribute"),
+    [
+        ("uid", "urn:oid:0.9.2342.19200300.100.1.1"),
+        ("mail", "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress"),
+        ("mail", "email"),
+        ("sn", "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/surname"),
+        ("givenName", "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/givenname"),
+        ("displayName", "http://schemas.microsoft.com/identity/claims/displayname"),
+        ("eduPersonPrincipalName", "urn:oid:1.3.6.1.4.1.5923.1.1.1.6"),
+        ("eduPersonEntitlement", "urn:oid:1.3.6.1.4.1.5923.1.1.1.7"),
+        ("eduPersonScopedAffiliation", "urn:oid:1.3.6.1.4.1.5923.1.1.1.9"),
+        ("subject-id", "urn:oasis:names:tc:SAML:attribute:subject-id"),
+        ("pairwise-id", "urn:oasis:names:tc:SAML:attribute:pairwise-id"),
+    ],
+)
+def test_names_of_common_attributes(idp, spec, validate, name, attribute):
+    user = validate(idp.response(replace(spec, attributes={attribute: ["x"]}))).user
+    assert user.get(name) == "x"
+    exact = {attribute: ["x"], name: ["exact"]}
+    assert validate(idp.response(replace(spec, attributes=exact))).user.get(name) == "exact"
+
+
 @pytest.mark.parametrize("signed", ["assertion", "response", "both"])
 @pytest.mark.parametrize("encrypted", [False, True])
 def test_accepts_any_signature_that_covers_the_assertion(

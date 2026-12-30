@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import logging
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -48,6 +49,8 @@ T = TypeVar("T")
 
 DEFAULT_MAX_METADATA_BYTES: Final = 5 * 1024 * 1024
 _MIN_INTERVAL: Final = timedelta(minutes=1)
+
+logger = logging.getLogger(__name__)
 _REFRESH_BEFORE_EXPIRY: Final = timedelta(minutes=5)
 _LOOPBACK: Final = frozenset({"localhost", "127.0.0.1", "::1"})
 
@@ -327,19 +330,30 @@ class RemoteMetadata:
                 signing_certificates=self._signing_certificates,
                 max_bytes=self._max_bytes,
             )
-            metadata.check_valid(now)
+            # The download took time, and the old copy is better than one that is no longer valid.
+            metadata.check_valid(self._clock())
+            self._check_same_provider(metadata)
         except (BackChannelError, MetadataError) as exc:
             error = MetadataError(f"could not refresh metadata from {self._url}: {exc}")
             error.__cause__ = exc
+            logger.warning("%s", str(error).encode("unicode_escape").decode())
             self.last_error = error
             self._refresh_at = now + _MIN_INTERVAL
             return
         self._metadata = metadata
         self.last_error = None
-        interval = min(self._refresh_interval, metadata.cache_duration or self._refresh_interval)
+        interval = self._refresh_interval
+        if metadata.cache_duration is not None:
+            interval = min(interval, metadata.cache_duration)
         if metadata.valid_until is not None:
             interval = min(interval, metadata.valid_until - now - _REFRESH_BEFORE_EXPIRY)
         self._refresh_at = now + max(interval, _MIN_INTERVAL)
+
+    def _check_same_provider(self, metadata: IdPMetadata) -> None:
+        """Refuse a new entity ID, because applications tell providers apart by it."""
+        if self._metadata is not None and metadata.entity_id != self._metadata.entity_id:
+            msg = f"the entity ID changed from {self._metadata.entity_id} to {metadata.entity_id}"
+            raise MetadataError(msg)
 
 
 class _Model(BaseModel):

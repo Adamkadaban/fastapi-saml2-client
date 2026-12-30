@@ -2,6 +2,7 @@
 
 import re
 from datetime import timedelta
+from hashlib import sha256
 from typing import Literal, Self
 from urllib.parse import urlsplit
 
@@ -185,7 +186,7 @@ class SAML2Settings(BaseModel):
         if (self.idp_metadata_url is None) == (self.idp_metadata_xml is None):
             msg = "set exactly one of idp_metadata_url and idp_metadata_xml"
             raise ValueError(msg)
-        if len(self.entity_id) > _MAX_ENTITY_ID:
+        if len(self.effective_entity_id) > _MAX_ENTITY_ID:
             msg = f"entity_id must not exceed {_MAX_ENTITY_ID} characters"
             raise ValueError(msg)
         signs = self.sign_authn_requests or self.sign_metadata
@@ -222,9 +223,12 @@ class SAML2Settings(BaseModel):
         if self.cookie_name is not None:
             return self.cookie_name
         name = re.sub(r"[^A-Za-z0-9]+", "_", self.prefix).strip("_")
+        if not re.fullmatch(r"(/[A-Za-z0-9]+)+", self.prefix):
+            # /a/b, /a-b and /a_b would share a name otherwise.
+            name += f"_{sha256(self.prefix.encode()).hexdigest()[:8]}"
         return "saml2" if name == "saml" else f"saml2_{name}"
 
     @property
     def secure_cookies(self) -> bool:
         """Whether the application is served over HTTPS."""
-        return self.base_url.startswith("https:")
+        return urlsplit(self.base_url).scheme == "https"

@@ -26,6 +26,7 @@ from fastapi_saml2_client import (
     SAMLUser,
 )
 from fastapi_saml2_client.bindings import parse_redirect
+from fastapi_saml2_client.constants import NAMEID_PERSISTENT, NAMEID_TRANSIENT
 from fastapi_saml2_client.metadata import RemoteMetadata, parse_idp_metadata
 from fastapi_saml2_client.xml import parse_datetime
 
@@ -159,6 +160,12 @@ class TestLogin:
         for part in ("HttpOnly", "Secure", "SameSite=lax", "Path=/", "Max-Age=28800"):
             assert part in session
 
+    async def test_scheme_is_not_case_sensitive(self, idp):
+        saml = SAML2Client(
+            SAML2Settings(base_url=BASE.replace("https", "HTTPS"), idp_metadata_xml=idp.metadata())
+        )
+        assert saml.settings.secure_cookies
+
     async def test_plain_http_works_on_localhost(self, idp, clock):
         settings = SAML2Settings(base_url="http://localhost:8000/", idp_metadata_xml=idp.metadata())
         saml = SAML2Client(settings, clock=clock)
@@ -285,6 +292,18 @@ class TestLogin:
         contexts = request.find("samlp:RequestedAuthnContext", NS)
         assert contexts.get("Comparison") == "exact"
         assert [context.text for context in contexts] == ["urn:mfa"]
+
+    @pytest.mark.parametrize(
+        ("name_id_format", "allow_create"),
+        [(None, "true"), (NAMEID_PERSISTENT, "true"), (NAMEID_TRANSIENT, None)],
+    )
+    async def test_transient_names_are_not_created(self, make, name_id_format, allow_create):
+        """Errata E14."""
+        app = make(name_id_format=name_id_format)
+        location = (await app.browser.get("/saml/login")).headers["location"]
+        message = parse_redirect(urlsplit(location).query.encode(), max_bytes=100_000)
+        policy = etree.fromstring(message.xml).find("samlp:NameIDPolicy", NS)
+        assert policy.get("AllowCreate") == allow_create
 
     async def test_request_is_minimal_by_default(self, app):
         request = await self.sent_request(app)
@@ -524,6 +543,27 @@ class TestSession:
         app.clock.advance(minutes=1)
         assert not await app.signed_in()
 
+    @pytest.mark.parametrize(("delay", "status"), [(200, 303), (400, 400)])
+    async def test_slow_hook_does_not_lengthen_it(self, make, clock, delay, status):
+        async def on_login(request, user):
+            clock.advance(seconds=delay)
+
+        app = make(hooks={"on_login": on_login})
+        end = clock() + timedelta(minutes=5)
+        request_id = await app.start()
+        assert (await app.finish(request_id, session_not_on_or_after=end)).status_code == status
+        clock.now = end + app.saml.settings.clock_skew
+        assert not await app.signed_in()
+
+    async def test_ends_when_the_application_changes_providers(self, make, idp):
+        old = make()
+        await old.login()
+        successor = replace(idp, entity_id="https://new-idp.example.edu")
+        new = make(store=old.store, metadata=successor.metadata())
+        new.browser.cookies = old.browser.cookies
+        assert await old.signed_in()
+        assert not await new.signed_in()
+
     async def test_every_login_gets_a_new_token(self, app):
         first = cookies(await app.login())[SESSION]
         second = cookies(await app.login(assertion_id="_2"))[SESSION]
@@ -545,7 +585,7 @@ class TestSession:
 
 class TestLogout:
     async def test_started_here(self, app, sp_key):
-        await app.login()
+        await app.login(name_id_attributes='SPProvidedID="ours"')
         token = app.browser.cookies[SESSION]
         response = await app.browser.post("/saml/logout")
         assert response.status_code == 303
@@ -554,6 +594,7 @@ class TestLogout:
         assert message.verify_detached([sp_key.certificate])
         request = etree.fromstring(message.xml)
         assert request.find("saml:NameID", NS).text == "albert@example.edu"
+        assert request.find("saml:NameID", NS).get("SPProvidedID") == "ours"
         assert request.find("samlp:SessionIndex", NS).text == "session-1"
         assert request.find("saml:Issuer", NS).text == f"{BASE}/saml/metadata"
         assert request.get("Destination") == app.idp.slo_url
@@ -570,6 +611,17 @@ class TestLogout:
         done = await app.browser.get(url)
         assert (done.status_code, done.headers["location"]) == (303, "/")
         assert (await app.browser.get(url)).status_code == 400
+
+    async def test_signing_in_again_right_away(self, app):
+        """Without an index, the new session could not be told apart from the one that ended."""
+        await app.login(session_index=None)
+        started = await app.browser.post("/saml/logout")
+        query = urlsplit(started.headers["location"]).query
+        request = etree.fromstring(parse_redirect(query.encode(), max_bytes=100_000).xml)
+        answer = app.idp.logout_response(now=app.clock(), in_response_to=request.get("ID"))
+        await app.browser.get(f"/saml/slo?{app.idp.redirect_query('SAMLResponse', answer)}")
+        await app.login(session_index=None, assertion_id="_2")
+        assert await app.signed_in()
 
     async def test_incomplete_logout_is_logged(self, app, caplog):
         await app.login()
@@ -619,6 +671,37 @@ class TestLogout:
         assert (await app.browser.post("/saml/logout")).status_code == 503
         assert not await app.signed_in()
 
+    async def test_other_sites_cannot_sign_out(self, app):
+        """The browser holds the cookie back, so the request looks like this one."""
+        response = await app.new_browser().post("/saml/logout")
+        assert "set-cookie" not in response.headers
+
+    @pytest.mark.parametrize("complete", [True, False])
+    async def test_nothing_from_the_ended_session_goes_on(self, app, complete):
+        """Two of our sessions, and one assertion on its way, came from the provider's session."""
+        other, late = app.new_browser(), app.new_browser()
+        await app.login()
+        await app.login(browser=other, assertion_id="_2")
+        request_id = await app.start(browser=late)
+        response = app.idp.response(app.spec(request_id, assertion_id="_3"))
+        unrelated = app.new_browser()
+        await app.login(browser=unrelated, session_index="session-2", assertion_id="_4")
+
+        started = await app.browser.post("/saml/logout")
+        query = urlsplit(started.headers["location"]).query
+        request = etree.fromstring(parse_redirect(query.encode(), max_bytes=100_000).xml)
+        answer = app.idp.logout_response(
+            now=app.clock(),
+            in_response_to=request.get("ID"),
+            **({} if complete else {"status": "urn:partial"}),
+        )
+        await app.browser.get(f"/saml/slo?{app.idp.redirect_query('SAMLResponse', answer)}")
+        assert await app.signed_in(other) is not complete
+        assert (await app.finish(request_id, late, response)).status_code == (
+            400 if complete else 303
+        )
+        assert await app.signed_in(unrelated)
+
     async def test_get_does_not_log_out(self, app):
         assert (await app.browser.get("/saml/logout")).status_code == 405
 
@@ -644,11 +727,30 @@ class TestProviderKeyChange:
         assert (await changed.idp_logout()).status_code == 303
         assert not await changed.signed_in()
 
+    async def test_provider_that_changed_its_name(self, changed):
+        """The login was started with the old one."""
+        request_id = await changed.start()
+        changed.idp = replace(changed.idp, entity_id="https://other.example.edu")
+        after = parse_idp_metadata(changed.idp.metadata().encode())
+        changed.saml._metadata = Renamed(changed.saml._metadata, after)
+        result = await changed.finish(request_id, issuer=changed.idp.entity_id)
+        assert result.status_code == 400
+
     async def test_forgery_still_fails(self, changed):
         stranger = KeyPair.generate("stranger", bits=2048)
         request_id = await changed.start()
         bad = changed.idp.response(changed.spec(request_id), key=stranger)
         assert (await changed.finish(request_id, response=bad)).status_code == 400
+
+
+class Renamed:
+    """A source that turns to another provider once the keys fail."""
+
+    def __init__(self, before, after) -> None:
+        self.before, self.after = before, after
+
+    async def get(self, *, keys_failed=False):
+        return self.after if keys_failed else await self.before.get()
 
 
 class Unavailable:
@@ -844,6 +946,33 @@ class TestSeveralProviders:
         assert (await app.browser.get("/partner")).status_code == 401
         assert (await app.browser.get("/me")).status_code == 200
 
+    async def test_short_sessions_do_not_shorten_a_logout_elsewhere(self, idp, sp_key, clock):
+        """Both clients use the same provider and store, and record the same logout."""
+        long = App(idp, sp_key, clock)
+        short = App(
+            idp,
+            sp_key,
+            clock,
+            store=long.store,
+            prefix="/short/saml",
+            session_lifetime=timedelta(minutes=5),
+        )
+        await long.login()
+        await long.idp_logout()
+        clock.advance(seconds=1)
+        xml = idp.logout_request(now=clock(), destination=f"{BASE}/short/saml/slo")
+        query = idp.redirect_query("SAMLRequest", xml)
+        assert (await short.browser.get(f"/short/saml/slo?{query}")).status_code == 303
+        clock.advance(hours=1)
+        assert not await long.signed_in()
+
+    def test_similar_prefixes_get_their_own_cookies(self):
+        names = {
+            SAML2Settings(base_url=BASE, prefix=prefix, idp_metadata_xml="x").effective_cookie_name
+            for prefix in ("/campus/a", "/campus-a", "/campus_a")
+        }
+        assert len(names) == 3
+
     def test_openapi_tells_them_apart(self, staff_and_partners):
         schema = staff_and_partners.app.openapi()
         assert set(schema["components"]["securitySchemes"]) == {
@@ -877,7 +1006,8 @@ async def test_metadata_endpoint(make, sp_key):
     assert root.find("ds:Signature", NS) is not None
     role = root.find("md:SPSSODescriptor", NS)
     assert role.get("AuthnRequestsSigned") == role.get("WantAssertionsSigned") == "true"
-    assert role.find("md:AssertionConsumerService", NS).get("Location") == f"{BASE}/saml/acs"
+    [consumer] = role.findall("md:AssertionConsumerService", NS)
+    assert (consumer.get("Binding"), consumer.get("Location")) == (POST, f"{BASE}/saml/acs")
     logout = role.findall("md:SingleLogoutService", NS)
     assert {service.get("Binding"): service.get("Location") for service in logout} == {
         REDIRECT: f"{BASE}/saml/slo",
@@ -929,6 +1059,7 @@ async def test_metadata_from_a_url(idp, clock):
         ({"idp_metadata_url": None}, "exactly one"),
         ({"idp_metadata_url": "http://idp.example.edu"}, "must use https"),
         ({"entity_id": "x" * 1025}, "must not exceed"),
+        ({"prefix": "/" + "x" * 1024}, "must not exceed"),
         ({"sign_authn_requests": True}, "at least one key"),
         ({"sign_metadata": True}, "at least one key"),
         ({"response_binding": "artifact"}, "at least one key"),
