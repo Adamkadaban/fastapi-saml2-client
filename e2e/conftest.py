@@ -7,6 +7,7 @@ SHIBBOLETH               set it if APP_URL uses Shibboleth instead of Keycloak
 ADFS_ADDRESS             IP address of an AD FS server, to test the local application with it
 ADFS_PASSWORD            password of its test user
 ENTRA_STATE              file written by entra.py, to test the local application with Entra ID
+OKTA_STATE               file written by okta.py, to test it with Okta
 """
 
 import json
@@ -49,8 +50,8 @@ def wait_for(url: str, seconds: int = 120, *, verify: bool = True) -> None:
 
 def application_settings(directory: Path) -> tuple[str, dict[str, str], list[str]]:
     """Return the local application's URL, environment and extra options for uvicorn."""
-    if "ENTRA_STATE" in os.environ:
-        state = json.loads(Path(os.environ["ENTRA_STATE"]).read_text())
+    if state_file := os.environ.get("ENTRA_STATE") or os.environ.get("OKTA_STATE"):
+        state = json.loads(Path(state_file).read_text())
         settings = {"entity_id": state["entity_id"], "idp_metadata_url": state["metadata_url"]}
         return LOCAL_APP, {"SAML_SETTINGS": json.dumps({"basic": settings})}, []
     if "ADFS_ADDRESS" in os.environ:

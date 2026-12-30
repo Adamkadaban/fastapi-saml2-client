@@ -62,6 +62,22 @@ uv run --group e2e python e2e/entra.py delete /tmp/entra.json
 
 If the tenant makes new users set up multi-factor authentication, the test stops there.
 
+## Okta
+
+This needs an organization you can experiment with, such as a free Integrator one, and an API token of an administrator.
+It creates a temporary application, a user, and a policy that lets that user sign in to the application with only a
+password. `delete` removes all three.
+
+Free organizations only allow users from the owner's email domain, so the user gets an alias of the owner's address.
+Okta may send mail there.
+
+```bash
+export OKTA_ORG_URL=https://example.okta.com OKTA_API_TOKEN=...
+uv run --group e2e python e2e/okta.py create /tmp/okta.json
+OKTA_STATE=/tmp/okta.json uv run --group e2e pytest e2e
+uv run --group e2e python e2e/okta.py delete /tmp/okta.json
+```
+
 ## AD FS
 
 `deploy/adfs.ps1` sets up a new Windows Server and explains the steps before it. It needs the metadata of three

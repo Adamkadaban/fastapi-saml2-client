@@ -112,7 +112,7 @@ addresses get reassigned, and Shibboleth's default NameID is different every tim
 
 ## Notes on providers
 
-Keycloak, Shibboleth, Entra ID and AD FS have been tested. The part about InCommon comes from its documentation.
+Keycloak, Shibboleth, Entra ID, Okta and AD FS have been tested. The part about InCommon comes from its documentation.
 
 ### Keycloak
 
@@ -143,6 +143,17 @@ A new application can sign with a key that isn't in its metadata yet, so logins 
 `user.email` is `None` for accounts that have no email address.
 
 Entra ID only encrypts if you upload a certificate. It uses AES-CBC then, so you also need `allow_cbc_encryption=True`.
+
+### Okta
+
+Create a SAML 2.0 app integration. The "Single sign-on URL" is the one that ends in `/acs`, and the "Audience URI" is
+the one that ends in `/metadata`. `idp_metadata_url` is the "Metadata URL" on the app's "Sign On" tab.
+
+It sends no attributes until you add attribute statements. `user.email` and `user.get("displayName")` work if you name
+them `email` and `displayName`.
+
+Single logout and encryption both need your certificate, which you upload in the advanced settings. Choose AES256-GCM
+for encryption, since AES-CBC is refused by default.
 
 ### AD FS
 
