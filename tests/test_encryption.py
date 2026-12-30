@@ -220,21 +220,37 @@ def test_corrupt_ciphertext_never_escapes_as_another_exception(
     assert kind == "cbc" or (changed == data and result.text == "secret")
 
 
-def test_only_one_element_may_be_encrypted():
-    root = etree.fromstring('<p xmlns:x="urn:x"><x:a><x:b/></x:a></p>')
+@pytest.mark.parametrize(
+    "document", ['<p xmlns:x="urn:x"><x:a><x:b/></x:a></p>', '<p xmlns="urn:x"><a><b/></a></p>']
+)
+def test_namespaces_declared_outside(document):
+    root = etree.fromstring(document)
     encrypt(root[0], KEY, in_place=True)
-    assert decrypt(root[0]).tag == "{urn:x}a"
+    assert [element.tag for element in decrypt(root[0]).iter()] == ["{urn:x}a", "{urn:x}b"]
+
+
+@pytest.mark.parametrize(
+    ("data", "accepted"),
+    [
+        (b'<?xml version="1.0"?><x:a xmlns:x="urn:x"/>', True),
+        (b"<x:a/><x:a/>", False),
+        (b"text", False),
+        (b"</context><context>", False),
+    ],
+)
+def test_encrypted_content_is_one_element(data, accepted):
+    root = etree.fromstring('<p xmlns:x="urn:x"><x:a/></p>')
+    encrypt(root[0], KEY, in_place=True)
     nonce, key = b"n" * 12, AESGCM.generate_key(256)
-    for value, data in zip(
-        root.iter(f"{{{XENC}}}CipherValue"),
-        (
-            KEY.certificate.public_key().encrypt(
-                key, padding.OAEP(padding.MGF1(hashes.SHA1()), hashes.SHA1(), None)
-            ),
-            nonce + AESGCM(key).encrypt(nonce, b"<x:a/><x:a/>", None),
-        ),
-        strict=True,
-    ):
-        value.text = base64.b64encode(data).decode()
-    with pytest.raises(DecryptionError, match="no configured key"):
-        decrypt(root[0])
+    transport = padding.OAEP(padding.MGF1(hashes.SHA1()), hashes.SHA1(), None)
+    values = (
+        KEY.certificate.public_key().encrypt(key, transport),
+        nonce + AESGCM(key).encrypt(nonce, data, None),
+    )
+    for element, value in zip(root.iter(f"{{{XENC}}}CipherValue"), values, strict=True):
+        element.text = base64.b64encode(value).decode()
+    if accepted:
+        assert decrypt(root[0]).tag == "{urn:x}a"
+    else:
+        with pytest.raises(DecryptionError, match="no configured key"):
+            decrypt(root[0])

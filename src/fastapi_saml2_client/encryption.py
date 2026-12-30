@@ -107,17 +107,19 @@ def decrypt_element(
 
 
 def _parse_inside(wrapper: Element, data: bytes, max_bytes: int) -> Element:
-    """Parse decrypted XML, which may rely on namespaces declared around it."""
+    """Parse decrypted XML with the namespaces declared around it (XML Encryption 4.5)."""
+    # Canonicalization drops xsi from the wrapper if only the encrypted part uses it.
+    context = etree.Element("context", nsmap={"xsi": NS_XSI} | wrapper.nsmap)
+    start, end = etree.tostring(context).removesuffix(b"/>") + b">", b"</context>"
     try:
-        return parse_xml(data, max_bytes=max_bytes)
-    except MalformedMessageError:
-        # Canonicalization drops xsi from the wrapper if only the encrypted part uses it.
-        context = etree.Element("context", nsmap={"xsi": NS_XSI} | wrapper.nsmap)
-        start, end = etree.tostring(context).removesuffix(b"/>") + b">", b"</context>"
         root = parse_xml(start + data + end, max_bytes=len(start) + max_bytes + len(end))
-        if len(root) != 1:
-            raise
-        return root[0]
+    except MalformedMessageError:
+        # An XML declaration, for example, is only allowed at the start of a document.
+        return parse_xml(data, max_bytes=max_bytes)
+    if len(root) != 1:
+        msg = f"expected one encrypted element but found {len(root)}"
+        raise MalformedMessageError(msg)
+    return root[0]
 
 
 def _encrypted_keys(wrapper: Element, data: Element) -> list[Element]:
