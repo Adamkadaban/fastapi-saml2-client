@@ -91,12 +91,12 @@ def make(idp, sp_key, clock):
     def create(**settings):
         resolver = Resolver()
         client = httpx.AsyncClient(transport=httpx.MockTransport(resolver))
-        options = {"response_binding": "artifact"} | settings
+        metadata = {"metadata": idp.metadata(artifact=SERVICE)}
+        options = metadata | {"response_binding": "artifact"} | settings
         app = App(
             idp,
             sp_key,
             clock,
-            metadata=idp.metadata(artifact=SERVICE),
             hooks={"http_client": client},
             **options,
         )
@@ -310,6 +310,12 @@ class TestArtifact:
         assert parse_idp_metadata(idp.metadata(artifact=service).encode()).artifact_services == ()
         app = App(idp, sp_key, clock, metadata=idp.metadata(artifact=service))
         await app.login()
+
+    async def test_metadata_cannot_point_at_this_machine(self, make, idp):
+        service = SERVICE.replace(RESOLVER, "http://127.0.0.1:8080/internal")
+        app = make(metadata=idp.metadata(artifact=service))
+        assert (await log_in(app)).status_code == 400
+        assert not app.resolver.requests
 
     def test_reading_an_artifact(self):
         value = artifact(index=0x0102)

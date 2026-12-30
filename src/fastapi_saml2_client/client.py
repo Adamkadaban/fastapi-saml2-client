@@ -595,6 +595,9 @@ class SAML2Client:
         if solicited:
             await self._pending_login(request, artifact.relay_state, idp)
         url = idp.artifact_service(artifact.endpoint_index)
+        if url is not None and self.settings.secure_cookies and not url.startswith("https:"):
+            # Metadata may only point at this machine during development.
+            url = None
         if not artifact.is_from(idp.entity_id) or url is None:
             msg = "the artifact was not issued by the identity provider"
             raise ValidationError(msg)

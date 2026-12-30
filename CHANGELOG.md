@@ -19,11 +19,19 @@ Security:
 - `base_url` with `HTTPS` in capital letters turned off secure cookies.
 - A slow `on_login` lengthened sessions beyond what the provider allows.
 - Switching a client to another provider ends the sessions from the previous one.
+- Signing in again ends the session it replaces.
+- With `allow_unsolicited` and several servers whose clocks differ, an assertion could be used twice.
+- The provider's metadata can no longer send artifact requests to plain HTTP on the server itself, except in development.
 
 Also fixed:
 
 - Failed metadata downloads are logged, and metadata that expired during the download no longer replaces a good copy.
 - A `cacheDuration` below one second counts as the shortest one.
+- Dates in the year 9999, unreadable URLs in metadata and unusual keys no longer cause a server error.
+- If Redis fails, users get a 503 response and `on_error` is called. Your own store can raise `StoreError` for that.
+- The metadata has a `cacheDuration`, which the specification requires.
+- Type checkers other than ty accept `SAML2Settings` without the optional arguments.
+- Long redirect queries are refused before they are decoded, and long errors are shortened in the log.
 - Prefixes such as `/campus/a` and `/campus-a` no longer share a cookie.
 - Login requests for transient names leave out `AllowCreate`, and logout requests include `SPProvidedID`.
 - The documentation about multi-factor authentication, several providers and stable identifiers.
