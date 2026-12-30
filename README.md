@@ -40,10 +40,8 @@ Opening `/profile` sends the browser to the identity provider and back.
 
 ## Installation
 
-It isn't on PyPI yet, so install it from the repository:
-
 ```bash
-uv add git+https://github.com/adamkadaban/fastapi-saml2-client
+uv add fastapi-saml2-client
 ```
 
 Python 3.11 or later is required. Add the `redis` extra if you run more than one process.
