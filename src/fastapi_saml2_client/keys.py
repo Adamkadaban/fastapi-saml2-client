@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Final, NoReturn, Self
 
 from cryptography import x509
-from cryptography.exceptions import InvalidSignature
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, mldsa, padding, rsa
 from cryptography.hazmat.primitives.asymmetric.types import CertificatePublicKeyTypes
@@ -154,7 +154,7 @@ class KeyPair:
         try:
             key = load_pem_private_key(_to_bytes(private_key), password)
             cert = x509.load_pem_x509_certificate(_to_bytes(certificate))
-        except (ValueError, TypeError) as exc:
+        except (ValueError, TypeError, UnsupportedAlgorithm) as exc:
             msg = f"could not load the key pair: {exc}"
             raise ConfigurationError(msg) from exc
         if not isinstance(key, PrivateKey):
