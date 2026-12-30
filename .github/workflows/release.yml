@@ -76,7 +76,9 @@ jobs:
         working-directory: dist
         env:
           HASHES: ${{ needs.ci.outputs.hashes }}
-        run: echo "$HASHES" | sha256sum --check --strict
+        run: |
+          echo "$HASHES" | sha256sum --check --strict
+          test "$(ls -A | wc -l)" = "$(echo "$HASHES" | wc -l)"
       - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

@@ -27,7 +27,12 @@ from fastapi_saml2_client.messages import (
     build_logout_request,
     build_logout_response,
 )
-from fastapi_saml2_client.metadata import RemoteMetadata, SPDescription, build_sp_metadata
+from fastapi_saml2_client.metadata import (
+    RemoteMetadata,
+    SPDescription,
+    StaticMetadata,
+    build_sp_metadata,
+)
 from fastapi_saml2_client.models import NameID
 from fastapi_saml2_client.signature import sign_element
 
@@ -85,7 +90,16 @@ class TestParsing:
 
     @pytest.mark.parametrize(
         "url",
-        ["javascript:alert(1)", "data:text/html,x", "/relative", "https:", "https://x/#fragment"],
+        [
+            "javascript:alert(1)",
+            "data:text/html,x",
+            "/relative",
+            "https:",
+            "https://x/#fragment",
+            "https://[bad",
+            "https://x:abc/",
+            "https://x/\u0142",
+        ],
     )
     def test_dangerous_urls(self, idp, url):
         with pytest.raises(MetadataError, match="unacceptable endpoint"):
@@ -121,12 +135,14 @@ class TestParsing:
 
 
 class Server:
-    def __init__(self, idp) -> None:
+    def __init__(self, idp, clock) -> None:
         self.body, self.status, self.requests = idp.metadata(), 200, 0
+        self.clock, self.takes = clock, {}
 
     async def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests += 1
         await asyncio.sleep(0)
+        self.clock.advance(**self.takes)
         if self.status == 0:
             msg = ""
             raise httpx.ConnectTimeout(msg)
@@ -136,10 +152,19 @@ class Server:
         return httpx.Response(self.status, text=self.body, headers=headers)
 
 
+async def test_static_metadata_expires(idp, clock):
+    data = idp.metadata(entity_attributes='validUntil="2026-03-01T12:30:00Z"')
+    source = StaticMetadata(parse(data), clock=clock)
+    assert await source.get()
+    clock.advance(minutes=30)
+    with pytest.raises(MetadataError, match="expired at"):
+        await source.get()
+
+
 class TestRemote:
     @pytest.fixture
-    def server(self, idp):
-        return Server(idp)
+    def server(self, idp, clock):
+        return Server(idp, clock)
 
     @pytest.fixture
     def source(self, server, clock):
@@ -173,6 +198,44 @@ class TestRemote:
         clock.advance(minutes=1)
         await source.get()
         assert source.last_error is None
+
+    async def test_failed_refresh_is_logged(self, server, source, clock, caplog):
+        await source.get()
+        assert not caplog.records
+        server.status = 500
+        clock.advance(hours=1)
+        await source.get()
+        assert "could not refresh metadata" in caplog.text
+        server.status = 200
+        server.body = f"<{'x' * 5000}/>"
+        clock.advance(minutes=1)
+        await source.get()
+        assert len(caplog.records[-1].getMessage()) < 1500
+
+    async def test_provider_cannot_take_another_name(self, server, source, clock, idp):
+        """Applications with several providers tell their users apart by the entity ID."""
+        first = await source.get()
+        server.body = idp.metadata().replace(idp.entity_id, "https://victim.example.edu")
+        clock.advance(hours=1)
+        assert await source.get() is first
+        assert "entity ID changed" in str(source.last_error)
+
+    async def test_copy_that_expired_during_the_download_is_not_used(
+        self, server, source, clock, idp
+    ):
+        first = await source.get()
+        clock.advance(hours=1)
+        server.body = idp.metadata(entity_attributes='validUntil="2026-03-01T13:00:01Z"')
+        server.takes = {"seconds": 2}
+        assert await source.get() is first
+
+    @pytest.mark.parametrize("duration", ["PT0S", "PT0.5S"])
+    async def test_shortest_cache_duration(self, server, source, clock, idp, duration):
+        server.body = idp.metadata(entity_attributes=f'cacheDuration="{duration}"')
+        await source.get()
+        clock.advance(minutes=1)
+        await source.get()
+        assert server.requests == 2
 
     async def test_outage_is_not_retried_on_every_request(self, server, source, clock):
         server.status = 0

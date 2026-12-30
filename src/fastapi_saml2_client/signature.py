@@ -4,7 +4,7 @@ from collections.abc import Iterable
 from typing import Final
 
 from cryptography import x509
-from cryptography.exceptions import InvalidSignature
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from lxml import etree
 from signxml import (
     CanonicalizationMethod,
@@ -93,6 +93,7 @@ def verify_element(element: Element, certificates: Iterable[x509.Certificate]) -
         except (
             SignXMLException,
             InvalidSignature,
+            UnsupportedAlgorithm,
             ConfigurationError,
             etree.LxmlError,
             TypeError,

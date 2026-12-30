@@ -6,6 +6,7 @@ from dataclasses import replace
 import pytest
 import xmlsec
 from conftest import NOW, REQUEST_ID
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.serialization import Encoding
 from hypothesis import given, settings
 from hypothesis import strategies as st
@@ -13,7 +14,7 @@ from idp import NS, AssertionSpec, FakeIdP, sign
 from lxml import etree
 
 from fastapi_saml2_client import KeyPair, signature
-from fastapi_saml2_client.bindings import InboundMessage
+from fastapi_saml2_client.bindings import InboundMessage, parse_redirect
 from fastapi_saml2_client.errors import (
     ConfigurationError,
     MalformedMessageError,
@@ -251,6 +252,29 @@ def test_unsigned_and_untrusted_elements(spec, idp_metadata):
         verify_element(element, idp_metadata.certificates)
     with pytest.raises(SignatureError, match="no trusted certificates"):
         verify_element(sign(element, KeyPair.generate("x", bits=2048)), ())
+
+
+def test_result_comes_from_the_signed_bytes(idp, spec, idp_metadata):
+    """The signature isn't part of what it covers, so the result can't contain it."""
+    signed = sign(etree.fromstring(spec.xml()), idp.key)
+    result = verify_element(signed, idp_metadata.certificates)
+    assert result.find("ds:Signature", NS) is None
+    assert result.find("saml:Subject", NS) is not None
+
+
+def test_key_of_an_unknown_kind_is_skipped(idp, spec):
+    class Unsupported:
+        def public_key(self):
+            msg = "unknown curve"
+            raise UnsupportedAlgorithm(msg)
+
+    certificates = [Unsupported(), idp.key.certificate]
+    signed = sign(etree.fromstring(spec.xml()), idp.key)
+    assert verify_element(signed, certificates).get("ID") == "_assertion"
+    message = parse_redirect(
+        idp.redirect_query("SAMLRequest", idp.logout_request(now=NOW)).encode(), max_bytes=100_000
+    )
+    assert message.verify_detached(certificates)
 
 
 def test_either_key_works_during_rotation(idp, spec, other_key):

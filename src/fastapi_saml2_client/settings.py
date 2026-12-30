@@ -2,6 +2,7 @@
 
 import re
 from datetime import timedelta
+from hashlib import sha256
 from typing import Literal, Self
 from urllib.parse import urlsplit
 
@@ -67,8 +68,8 @@ class SAML2Settings(BaseModel):
     idp_metadata_certificates: tuple[x509.Certificate, ...] = ()
     """If set, metadata must be signed by one of these, as federations like InCommon do."""
 
-    metadata_refresh_interval: timedelta = Field(timedelta(hours=1), gt=timedelta(0))
-    max_metadata_bytes: int = Field(5 * 1024 * 1024, gt=0)
+    metadata_refresh_interval: timedelta = Field(default=timedelta(hours=1), gt=timedelta(0))
+    max_metadata_bytes: int = Field(default=5 * 1024 * 1024, gt=0)
 
     require_signed_assertions: bool = True
     """Require a signature on the assertion itself, not only on the response around it."""
@@ -119,17 +120,19 @@ class SAML2Settings(BaseModel):
     force_authn: bool = False
     """Make users authenticate again even if they have a session at the identity provider."""
 
-    clock_skew: timedelta = Field(timedelta(seconds=60), ge=timedelta(0), le=timedelta(minutes=5))
-    max_message_age: timedelta = Field(timedelta(minutes=10), gt=timedelta(0))
-    max_message_bytes: int = Field(256 * 1024, gt=0)
+    clock_skew: timedelta = Field(
+        default=timedelta(seconds=60), ge=timedelta(0), le=timedelta(minutes=5)
+    )
+    max_message_age: timedelta = Field(default=timedelta(minutes=10), gt=timedelta(0))
+    max_message_bytes: int = Field(default=256 * 1024, gt=0)
 
-    login_lifetime: timedelta = Field(timedelta(minutes=15), ge=timedelta(minutes=1))
+    login_lifetime: timedelta = Field(default=timedelta(minutes=15), ge=timedelta(minutes=1))
     """How long a user may take to sign in at the identity provider."""
 
-    session_lifetime: timedelta = Field(timedelta(hours=8), ge=timedelta(seconds=1))
+    session_lifetime: timedelta = Field(default=timedelta(hours=8), ge=timedelta(seconds=1))
     """Longest possible session. The identity provider can shorten it."""
 
-    cookie_name: str | None = Field(None, pattern=r"^[A-Za-z0-9_-]+$")
+    cookie_name: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]+$")
     """Start of the cookie names. Defaults to one that is derived from ``prefix``, so that several
     clients in one application do not overwrite each other's cookies."""
 
@@ -185,7 +188,7 @@ class SAML2Settings(BaseModel):
         if (self.idp_metadata_url is None) == (self.idp_metadata_xml is None):
             msg = "set exactly one of idp_metadata_url and idp_metadata_xml"
             raise ValueError(msg)
-        if len(self.entity_id) > _MAX_ENTITY_ID:
+        if len(self.effective_entity_id) > _MAX_ENTITY_ID:
             msg = f"entity_id must not exceed {_MAX_ENTITY_ID} characters"
             raise ValueError(msg)
         signs = self.sign_authn_requests or self.sign_metadata
@@ -222,9 +225,12 @@ class SAML2Settings(BaseModel):
         if self.cookie_name is not None:
             return self.cookie_name
         name = re.sub(r"[^A-Za-z0-9]+", "_", self.prefix).strip("_")
+        if not re.fullmatch(r"(/[A-Za-z0-9]+)+", self.prefix):
+            # /a/b, /a-b and /a_b would share a name otherwise.
+            name += f"_{sha256(self.prefix.encode()).hexdigest()[:8]}"
         return "saml2" if name == "saml" else f"saml2_{name}"
 
     @property
     def secure_cookies(self) -> bool:
         """Whether the application is served over HTTPS."""
-        return self.base_url.startswith("https:")
+        return urlsplit(self.base_url).scheme == "https"

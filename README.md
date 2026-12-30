@@ -89,7 +89,7 @@ Dependencies:
 Endpoints, below `/saml` by default:
 
 - `GET /login?return_to=/page` starts a login.
-- `POST /logout` signs out here and at the identity provider. It has to be a form, because another site could trigger a
+- `POST /logout` signs out here, and at the identity provider if it supports that. It has to be a form, because another site could trigger a
   link.
 - `GET /metadata` describes your application.
 - `/acs`, `/slo` and `/slo/soap` are for the identity provider.
@@ -98,23 +98,34 @@ To create accounts or refuse someone, pass `on_login`:
 
 ```python
 async def on_login(request: Request, user: SAMLUser) -> None:
-    if not await accounts.exists(user.get("eduPersonPrincipalName")):
+    if not await accounts.exists(user.get("subject-id")):
         raise HTTPException(403, "You don't have an account here")
 
 
 saml = SAML2Client(settings, on_login=on_login)
 ```
 
-To ask for more on a sensitive page, start the login yourself:
+To ask for more on a sensitive page, start the login yourself, and check the result on the page. Someone could open it
+without going through your route:
 
 ```python
+MFA = "https://refeds.org/profile/mfa"
+
+
+@app.get("/admin")
+async def admin(user: Annotated[SAMLUser, Depends(saml.require_login)]):
+    if user.authn_context != MFA:
+        return RedirectResponse("/admin/unlock")
+    ...
+
+
 @app.get("/admin/unlock")
 async def unlock(request: Request):
     return await saml.start_login(
         request,
         return_path="/admin",
         force_authn=True,
-        authn_contexts=("https://refeds.org/profile/mfa",),
+        authn_contexts=(MFA,),
     )
 ```
 
@@ -126,7 +137,8 @@ their errata. These parts are missing:
 
 - The PAOS and SimpleSign bindings
 - Sending requests by artifact. Only responses can come that way.
-- Responses with more than one assertion
+- Responses with more than one assertion, or with more than one `AuthnStatement` in it
+- Provider metadata that has bare keys and no certificates
 - Encryption to ECDSA keys, which can only sign
 - SHA-1 signatures and RSA 1.5 key transport, which are refused on purpose
 

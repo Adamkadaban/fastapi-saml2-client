@@ -17,13 +17,15 @@
 ## What is left to you
 
 - Serve the application over HTTPS and keep `base_url` correct.
-- Limit how often one address can call `/saml/login`. Every call stores a small entry for up to 15 minutes. If you
+- Limit how often one address can call `/saml/login`. Every call stores a small entry for up to 15 minutes, and nobody
+  can start a login while a `MemoryStore` has 100,000 of them. If you
   combine artifacts with `allow_unsolicited`, limit `/saml/acs` too, because each call makes your server contact the
   identity provider.
 - Set `maxmemory-policy noeviction` in Redis. If it drops entries early, used assertions could be used again and sessions
   that were logged out could come back.
-- Decide who gets in. Anyone the identity provider lets sign in gets a session unless `on_login` or `require_attribute`
-  says otherwise.
+- Decide who gets in. Anyone the identity provider lets sign in gets a session unless `on_login` refuses, and can open
+  every page that doesn't use `require_attribute` or a check of your own.
+- Set `idp_entity_id` for every client if you have [several providers](configuration.md#several-identity-providers).
 - Protect your own forms against CSRF. The session cookie is `SameSite=Lax`, which covers most of it.
 - Set `idp_metadata_certificates` if the metadata comes from a federation, and use metadata that has a `validUntil`. An
   old signed copy is accepted forever without one.
@@ -43,8 +45,11 @@ captured an encrypted assertion could try to learn its contents from how the app
 ## What SAML itself can't prevent
 
 Someone who steals a response to a login they started themselves, before it reaches your application, can use it. That's
-why the response only travels over TLS and only to the address in your metadata. With artifacts, it doesn't pass through
-the browser at all.
+why the response only travels over TLS and only to the address in your metadata. With artifacts, it doesn't have to pass
+through the browser at all.
+
+With artifacts, your server also connects to the address in the provider's metadata, which can be one inside your
+network. Restrict outgoing connections if you don't trust the provider with that.
 
 ## Reporting a problem
 

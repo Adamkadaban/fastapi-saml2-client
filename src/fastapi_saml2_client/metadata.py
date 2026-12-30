@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import logging
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -26,7 +27,7 @@ from .constants import (
     NSMAP,
 )
 from .encryption import supported_encryption_methods
-from .errors import BackChannelError, ConfigurationError, MetadataError, SAMLError
+from .errors import BackChannelError, ConfigurationError, MetadataError, SAMLError, for_log
 from .http import exchange
 from .keys import KeyPair
 from .signature import sign_element, verify_element
@@ -48,13 +49,18 @@ T = TypeVar("T")
 
 DEFAULT_MAX_METADATA_BYTES: Final = 5 * 1024 * 1024
 _MIN_INTERVAL: Final = timedelta(minutes=1)
+
+logger = logging.getLogger(__name__)
 _REFRESH_BEFORE_EXPIRY: Final = timedelta(minutes=5)
 _LOOPBACK: Final = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
 def is_loopback_http(url: str) -> bool:
     """Whether a URL uses plain HTTP to this machine, which is safe during development."""
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
     return parts.scheme == "http" and parts.hostname in _LOOPBACK
 
 
@@ -225,9 +231,18 @@ def _artifact_services(role: Element) -> tuple[tuple[int, str], ...]:
 
 def _checked_url(url: str) -> str:
     """Refuse schemes such as ``javascript:``, since these URLs end up in redirects and forms."""
-    parts = urlsplit(url)
-    if parts.scheme not in {"https", "http"} or not parts.netloc or parts.fragment:
-        msg = f"the metadata contains an unacceptable endpoint URL: {url!r}"
+    msg = f"the metadata contains an unacceptable endpoint URL: {url!r}"
+    try:
+        parts = urlsplit(url)
+        _ = parts.port  # raises for anything but a number
+    except ValueError as exc:
+        raise MetadataError(msg) from exc
+    if (
+        parts.scheme not in {"https", "http"}
+        or not parts.netloc
+        or parts.fragment
+        or not url.isascii()
+    ):
         raise MetadataError(msg)
     return url
 
@@ -327,19 +342,30 @@ class RemoteMetadata:
                 signing_certificates=self._signing_certificates,
                 max_bytes=self._max_bytes,
             )
-            metadata.check_valid(now)
+            # The download took time, and the old copy is better than one that is no longer valid.
+            metadata.check_valid(self._clock())
+            self._check_same_provider(metadata)
         except (BackChannelError, MetadataError) as exc:
             error = MetadataError(f"could not refresh metadata from {self._url}: {exc}")
             error.__cause__ = exc
+            logger.warning("%s", for_log(error))
             self.last_error = error
             self._refresh_at = now + _MIN_INTERVAL
             return
         self._metadata = metadata
         self.last_error = None
-        interval = min(self._refresh_interval, metadata.cache_duration or self._refresh_interval)
+        interval = self._refresh_interval
+        if metadata.cache_duration is not None:
+            interval = min(interval, metadata.cache_duration)
         if metadata.valid_until is not None:
             interval = min(interval, metadata.valid_until - now - _REFRESH_BEFORE_EXPIRY)
         self._refresh_at = now + max(interval, _MIN_INTERVAL)
+
+    def _check_same_provider(self, metadata: IdPMetadata) -> None:
+        """Refuse a new entity ID, because applications tell providers apart by it."""
+        if self._metadata is not None and metadata.entity_id != self._metadata.entity_id:
+            msg = f"the entity ID changed from {self._metadata.entity_id} to {metadata.entity_id}"
+            raise MetadataError(msg)
 
 
 class _Model(BaseModel):
@@ -397,7 +423,8 @@ def build_sp_metadata(sp: SPDescription, *, sign_with: KeyPair | None = None) ->
     """Build the EntityDescriptor to register with an identity provider."""
     root = etree.Element(
         qname("md", "EntityDescriptor"),
-        {"ID": new_id(), "entityID": sp.entity_id},
+        # Metadata 2.3.2 requires a lifetime.
+        {"ID": new_id(), "entityID": sp.entity_id, "cacheDuration": "P1D"},
         {"md": NSMAP["md"], "ds": NSMAP["ds"]},
     )
     role = _add(

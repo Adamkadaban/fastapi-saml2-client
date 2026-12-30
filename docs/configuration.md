@@ -10,7 +10,7 @@ required.
 | `base_url` | | Public address of the application, including a path if it's served below one. `http` only works for localhost. |
 | `prefix` | `/saml` | Path of the SAML endpoints. |
 | `entity_id` | metadata URL | Name of your application at the identity provider. |
-| `keys` | none | `KeyPair` objects. The first one signs, and all of them can decrypt. |
+| `keys` | none | `KeyPair` objects. The first one signs, and all RSA keys can decrypt. |
 | `default_return_path` | `base_url` | Where people go after signing in if they didn't ask for a page. |
 | `post_logout_path` | `base_url` | Where people go after signing out. |
 | `session_lifetime` | 8 hours | Longest possible session. The identity provider can shorten it. |
@@ -29,7 +29,13 @@ required.
 | `max_metadata_bytes` | 5 MiB | |
 
 If fetching fails, the last copy is used until it expires. If a signature doesn't match any known key, the metadata is
-fetched again right away, at most once a minute.
+fetched again right away, at most once a minute. Every failure is logged as a warning, so watch for those: without a
+`validUntil`, the old keys stay trusted until fetching works again.
+
+Redirects aren't followed, so use the final address.
+
+If the provider's entity ID changes, the new metadata is refused until you restart the application. Set
+`idp_entity_id` to the new one then, which also ends the sessions from before.
 
 ## Requests
 
@@ -60,14 +66,15 @@ fetched again right away, at most once a minute.
 ## Your metadata
 
 `display_name`, `organization`, `contacts` and `requested_attributes` end up in your metadata, and federations usually
-want them. `sign_metadata` signs it.
+want them. `display_name` only appears together with `requested_attributes`. `sign_metadata` signs it.
 
 ## Artifacts
 
 Normally, the browser carries the whole response from the identity provider to your application. With
 `response_binding="artifact"`, it only carries a random reference, and your server fetches the response from the
 provider. That keeps personal data out of the browser, and encryption isn't needed for it. Use it if your provider asks
-for it, since the default is simpler and just as safe against forgery.
+for it, since the default is simpler and just as safe against forgery. A provider that sends the whole response anyway
+still gets accepted.
 
 Your server has to reach the provider's, and you need a key. If the provider's server uses a certificate that isn't
 publicly trusted or wants a client certificate, pass your own `httpx.AsyncClient` as `http_client`.
@@ -86,8 +93,23 @@ user's browser. It only works if its server can reach your application, so set `
 
 ## Several identity providers
 
-Create one client per provider and give each its own `prefix`. They can share a store. A session belongs to the client
-that created it, so to accept any of them, combine the dependencies:
+Create one client per provider, and give each its own `prefix` and the provider's `idp_entity_id`. Without
+`idp_entity_id`, a provider can put another one's name into its metadata, and its users would look like the other one's.
+
+```python
+university = SAML2Client(
+    SAML2Settings(
+        base_url="https://app.example.edu",
+        prefix="/university/saml",
+        idp_entity_id="https://idp.university.example/idp/shibboleth",
+        idp_metadata_url="https://idp.university.example/idp/shibboleth",
+    ),
+    store=store,
+)
+```
+
+They can share a store. A session belongs to the client that created it, so to accept any of them, combine the
+dependencies:
 
 ```python
 async def anyone(
@@ -107,8 +129,9 @@ people.
 `user.get("mail")` and `user.get_all("eduPersonAffiliation")` know the names that common providers use. Any other
 attribute works by its exact SAML name, and `user.attributes` has all of them.
 
-Use something stable to recognize accounts, such as `subject-id`, `eduPersonPrincipalName` or a persistent NameID. Email
-addresses get reassigned, and Shibboleth's default NameID is different every time.
+Use something stable to recognize accounts, such as `subject-id` or a persistent NameID, together with
+`user.idp_entity_id`. Email addresses get reassigned, `eduPersonPrincipalName` can be too unless your federation rules it
+out, and Shibboleth's default NameID is different every time.
 
 ## Notes on providers
 
@@ -128,8 +151,9 @@ The default security settings work, also with artifacts. Whoever runs it has to 
 
 ### InCommon
 
-Set `idp_metadata_url` to `https://mdq.incommon.org/entities/` followed by the URL-encoded entity ID, and put the
-federation's signing certificate in `idp_metadata_certificates`.
+Set `idp_metadata_url` to `https://mdq.incommon.org/entities/` followed by the URL-encoded entity ID, put the
+federation's signing certificate in `idp_metadata_certificates`, and set `idp_entity_id`. The signature only says that
+the metadata is from the federation, and not whose it is.
 
 ### Entra ID
 

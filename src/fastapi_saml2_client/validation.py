@@ -111,6 +111,11 @@ class LogoutResponse:
         """Whether the provider ended the session everywhere."""
         return self.status == (STATUS_SUCCESS,)
 
+    @property
+    def provider_session_ended(self) -> bool:
+        """Whether the provider ended its own session, if not everywhere (Core 3.7.3.2)."""
+        return self.status[0] == STATUS_SUCCESS
+
 
 def peek_in_response_to(message: InboundMessage, *, max_bytes: int) -> str | None:
     """Read which request a response claims to answer, before anything is verified.
@@ -306,7 +311,8 @@ def _check_age(issued_at: datetime, policy: ReceiverPolicy, now: datetime) -> No
 
 
 def _expired(deadline: datetime, policy: ReceiverPolicy, now: datetime) -> bool:
-    return now >= deadline + policy.clock_skew
+    # Some providers use the last day of the year 9999, and nothing can be added to that.
+    return now - policy.clock_skew >= deadline
 
 
 def _confirm_bearer(
@@ -420,6 +426,7 @@ def _name_id(parent: Element, policy: ReceiverPolicy) -> NameID | None:
         format=plain.get("Format"),
         name_qualifier=plain.get("NameQualifier"),
         sp_name_qualifier=plain.get("SPNameQualifier"),
+        sp_provided_id=plain.get("SPProvidedID"),
     )
 
 

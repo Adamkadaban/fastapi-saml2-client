@@ -14,7 +14,7 @@ from fastapi.responses import HTMLResponse
 
 from fastapi_saml2_client import KeyPair, SAML2Client, SAML2Settings, SAMLUser
 
-keys = ()
+keys: tuple[KeyPair, ...] = ()
 if "SAML_KEY_FILE" in os.environ:
     keys = (KeyPair.from_files(os.environ["SAML_KEY_FILE"], os.environ["SAML_CERT_FILE"]),)
 

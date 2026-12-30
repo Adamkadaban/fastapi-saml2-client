@@ -7,7 +7,7 @@ import logging
 import math
 import re
 import secrets
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Final, TypeVar
 from urllib.parse import quote
@@ -39,9 +39,10 @@ from .errors import (
     MetadataError,
     ReplayError,
     SAMLError,
-    StoreFullError,
+    StoreError,
     UntrustedSignatureError,
     ValidationError,
+    for_log,
 )
 from .http import exchange
 from .messages import (
@@ -104,6 +105,17 @@ class _PendingLogin(pydantic.BaseModel):
     return_path: str
     force_authn: bool
     authn_contexts: tuple[str, ...]
+    previous_session: str | None = None
+    """Key of the session that the new one replaces."""
+
+
+class _PendingLogout(pydantic.BaseModel):
+    """A logout that was sent to the identity provider and has not been answered yet."""
+
+    idp_entity_id: str
+    name_id: str
+    session_index: str | None
+    issued_at: int
 
 
 class SAML2Client:
@@ -149,8 +161,9 @@ class SAML2Client:
             store: Where to keep state. The default works only for a single process.
             on_login: Called with the user before the session is created, for example to update a
                 database. Raise ``HTTPException`` to refuse the login.
-            on_error: Turns an error into a response. The default raises ``HTTPException`` with a
-                generic message. The exception's own text is for logs, not for users.
+            on_error: Turns an error at one of the SAML endpoints into a response. The default
+                raises ``HTTPException`` with a generic message. The exception's own text is for
+                logs, not for users.
             http_client: Client for fetching metadata and resolving artifacts, for example to go
                 through a proxy or to present a TLS client certificate.
             metadata_source: Replaces the metadata settings with a custom source.
@@ -163,6 +176,7 @@ class SAML2Client:
         self._on_error = on_error
         self._clock = clock
         self._http_client = http_client
+        self._provider = settings.idp_entity_id or settings.idp_metadata_url or ""
         self._metadata = metadata_source or self._configured_metadata(http_client)
         self._entity_id = settings.effective_entity_id
         self._policy = ReceiverPolicy(
@@ -199,6 +213,7 @@ class SAML2Client:
                 signing_certificates=settings.idp_metadata_certificates,
                 max_bytes=settings.max_metadata_bytes,
             )
+            self._provider = metadata.entity_id
             return StaticMetadata(metadata, clock=self._clock)
         return RemoteMetadata(
             settings.idp_metadata_url or "",
@@ -221,9 +236,13 @@ class SAML2Client:
         )
 
         async def optional_user(
-            token: Annotated[str | None, Depends(cookie)] = None,
+            request: Request, token: Annotated[str | None, Depends(cookie)] = None
         ) -> SAMLUser | None:
-            return await self._load_session(token)
+            try:
+                return await self._load_session(token)
+            except StoreError as exc:
+                _log_failure(request, exc)
+                raise HTTPException(503, "Sessions are not available at the moment.") from exc
 
         async def require_user(
             user: Annotated[SAMLUser | None, Depends(optional_user)],
@@ -371,7 +390,7 @@ class SAML2Client:
             return await self._on_error(request, exc)
         if isinstance(exc, AuthnFailedError):
             raise HTTPException(403, "The identity provider did not sign you in.") from exc
-        if isinstance(exc, BackChannelError | MetadataError | ConfigurationError | StoreFullError):
+        if isinstance(exc, BackChannelError | MetadataError | ConfigurationError | StoreError):
             raise HTTPException(503, "Signing in is not possible at the moment.") from exc
         raise HTTPException(400, "The message was not accepted. Try signing in again.") from exc
 
@@ -425,6 +444,7 @@ class SAML2Client:
         browser = request.cookies.get(self._browser_cookie, "")
         if not _BROWSER_TOKEN.fullmatch(browser):
             browser = secrets.token_urlsafe(32)
+        old_token = request.cookies.get(self._session_cookie)
         pending = _PendingLogin(
             browser=_digest(browser),
             idp_entity_id=idp.entity_id,
@@ -435,6 +455,8 @@ class SAML2Client:
             else self._default_return_path,
             force_authn=force_authn,
             authn_contexts=contexts,
+            # The response is a cross-site POST, which doesn't have the session cookie.
+            previous_session=self._session_key(old_token) if old_token else None,
         )
         request_id = new_id()
         lifetime = _seconds(settings.login_lifetime)
@@ -524,7 +546,9 @@ class SAML2Client:
             msg = f"login {request_id!r} was completed by another response"
             raise ReplayError(msg)
         used = _key("used", idp.entity_id, login.assertion_id)
-        if not await self._store.add(used, b"1", _seconds(login.replay_until - now)):
+        # Another worker's clock may be behind by as much as the skew, and this one ahead.
+        margin = 2 * self.settings.clock_skew
+        if not await self._store.add(used, b"1", _seconds(login.replay_until - now + margin)):
             msg = f"assertion {login.assertion_id!r} was used before"
             raise ReplayError(msg)
         # A request that stalled until the record of an earlier use expired gets this far, so the
@@ -535,14 +559,20 @@ class SAML2Client:
         if await self._is_revoked(login.user):
             msg = "the identity provider logged the user out before the assertion arrived"
             raise ValidationError(msg)
-        lifetime = self._session_seconds(login.user, now)
-        if self._on_login is not None:
-            await self._on_login(request, login.user)
+        return await self._create_session(request, login.user, pending)
 
+    async def _create_session(
+        self, request: Request, user: SAMLUser, pending: _PendingLogin | None
+    ) -> Response:
+        if self._on_login is not None:
+            await self._on_login(request, user)
+
+        # Only now, because the hook can take a while and must not lengthen the session.
+        lifetime = self._session_seconds(user, self._clock())
+        if pending is not None and pending.previous_session is not None:
+            await self._store.pop(pending.previous_session)
         token = secrets.token_urlsafe(32)
-        await self._store.set(
-            self._session_key(token), login.user.model_dump_json().encode(), lifetime
-        )
+        await self._store.set(self._session_key(token), user.model_dump_json().encode(), lifetime)
         path = self._default_return_path if pending is None else pending.return_path
         response = RedirectResponse(path, status_code=303, headers=_NO_STORE)
         response.set_cookie(
@@ -566,6 +596,9 @@ class SAML2Client:
         if solicited:
             await self._pending_login(request, artifact.relay_state, idp)
         url = idp.artifact_service(artifact.endpoint_index)
+        if url is not None and self.settings.secure_cookies and not url.startswith("https:"):
+            # Metadata may only point at this machine during development.
+            url = None
         if not artifact.is_from(idp.entity_id) or url is None:
             msg = "the artifact was not issued by the identity provider"
             raise ValidationError(msg)
@@ -643,15 +676,24 @@ class SAML2Client:
         lifetime = self.settings.session_lifetime
         if user.not_on_or_after is not None:
             # A provider clock that runs behind may have ended the session within the skew.
-            lifetime = min(lifetime, user.not_on_or_after + self.settings.clock_skew - now)
+            lifetime = min(lifetime, user.not_on_or_after - now + self.settings.clock_skew)
+            if lifetime <= timedelta(0):
+                msg = "the provider's session ended while the login was being processed"
+                raise ValidationError(msg)
         return _seconds(lifetime)
 
     # Sessions
 
     def _session_key(self, token: str) -> str:
         # Tied to this client, so that a session from one provider is worth nothing at a client
-        # that trusts another one, even if both share a store.
-        return _key("session", self._policy.acs_url, token)
+        # that trusts another one, even if both share a store. The provider is part of it so that
+        # its sessions end when this client is switched to another one.
+        return _key("session", self._policy.acs_url, self._provider, token)
+
+    def _logout_key(self, idp_entity_id: str, name_id: str, scope: str | list[str]) -> str:
+        # Tied to this client as well. Another one may keep its records for less time, and its
+        # provider has no say over sessions here.
+        return _key("logged-out", self._policy.acs_url, idp_entity_id, name_id, scope)
 
     async def _load_session(self, token: str | None) -> SAMLUser | None:
         if not token:
@@ -671,7 +713,7 @@ class SAML2Client:
 
         Logouts are recorded by time instead of deleting sessions. That also covers sessions that
         are being created at the same moment and assertions still on their way, which must be
-        refused too (Core 3.7.3.2).
+        refused too (Core 3.7.3.1).
         """
         if user.name_id is None:
             return False
@@ -679,22 +721,32 @@ class SAML2Client:
         # of its user ends it.
         session = _ANY_SESSION if user.session_index is None else [user.session_index]
         for scope in (_ALL_SESSIONS, session):
-            key = _logout_key(user.idp_entity_id, user.name_id.value, scope)
+            key = self._logout_key(user.idp_entity_id, user.name_id.value, scope)
             logged_out_at = await self._store.get(key)
             if logged_out_at is not None and int(logged_out_at) >= _epoch(user.issued_at):
                 return True
         return False
 
-    async def _revoke(self, idp: IdPMetadata, request: LogoutRequest) -> None:
+    async def _revoke(
+        self, idp_entity_id: str, name_id: str, session_indexes: Sequence[str], issued_at: int
+    ) -> None:
         settings = self.settings
         # Long enough to outlive every session and every assertion that the logout applies to.
         ttl = _seconds(
             settings.session_lifetime + settings.max_message_age + 3 * settings.clock_skew
         )
-        indexes = [[index] for index in request.session_indexes]
+        indexes = [[index] for index in session_indexes]
         for scope in [_ANY_SESSION, *indexes] if indexes else [_ALL_SESSIONS]:
-            key = _logout_key(idp.entity_id, request.name_id.value, scope)
-            await self._store.set_max(key, _epoch(request.issued_at), ttl)
+            key = self._logout_key(idp_entity_id, name_id, scope)
+            await self._store.set_max(key, issued_at, ttl)
+
+    async def _revoke_requested(self, idp: IdPMetadata, request: LogoutRequest) -> None:
+        await self._revoke(
+            idp.entity_id,
+            request.name_id.value,
+            request.session_indexes,
+            _epoch(request.issued_at),
+        )
 
     # Logout
 
@@ -711,7 +763,9 @@ class SAML2Client:
             response = None
         if response is None:
             response = self._logged_out()
-        self._delete_session_cookie(response)
+        if token:
+            # A form on another site gets here without the cookie, and must not remove it either.
+            self._delete_session_cookie(response)
         return response
 
     async def _request_logout(self, user: SAMLUser) -> Response | None:
@@ -726,7 +780,17 @@ class SAML2Client:
             return None
         request_id = new_id()
         now = self._clock()
-        await self._store.set(_key("logout", request_id), b"1", _seconds(_LOGOUT_LIFETIME))
+        pending = _PendingLogout(
+            idp_entity_id=idp.entity_id,
+            name_id=user.name_id.value,
+            session_index=user.session_index,
+            issued_at=_epoch(now),
+        )
+        await self._store.set(
+            _key("logout", request_id),
+            pending.model_dump_json().encode(),
+            _seconds(_LOGOUT_LIFETIME),
+        )
         message = build_logout_request(
             request_id=request_id,
             now=now,
@@ -771,7 +835,7 @@ class SAML2Client:
                     message, idp=idp, policy=self._policy, now=now, by_soap=True
                 ),
             )
-            await self._revoke(idp, logout)
+            await self._revoke_requested(idp, logout)
         except SAMLError as exc:
             _log_failure(request, exc)
             body, status = soap.fault("The request was not accepted."), 500
@@ -793,11 +857,26 @@ class SAML2Client:
             idp,
             lambda idp: validate_logout_response(message, idp=idp, policy=self._policy, now=now),
         )
-        if await self._store.pop(_key("logout", answer.in_response_to)) is None:
+        stored = await self._store.pop(_key("logout", answer.in_response_to))
+        if stored is None:
             msg = f"logout {answer.in_response_to!r} is unknown, expired or already complete"
             raise ReplayError(msg)
         if not answer.succeeded:
             logger.warning("Single logout was incomplete: %s", " / ".join(answer.status))
+        try:
+            pending = _PendingLogout.model_validate_json(stored)
+        except pydantic.ValidationError:
+            # Written by an incompatible version of this library.
+            return self._logged_out()
+        if answer.provider_session_ended and pending.session_index is not None:
+            # Nothing else that came from the provider's session may go on here. Its clock may be
+            # ahead, and a session that starts later has another index.
+            await self._revoke(
+                pending.idp_entity_id,
+                pending.name_id,
+                (pending.session_index,),
+                pending.issued_at + _seconds(self.settings.clock_skew),
+            )
         return self._logged_out()
 
     async def _answer_logout(
@@ -811,7 +890,7 @@ class SAML2Client:
             idp,
             lambda idp: validate_logout_request(message, idp=idp, policy=self._policy, now=now),
         )
-        await self._revoke(idp, request)
+        await self._revoke_requested(idp, request)
         endpoint = idp.slo_endpoint(*bindings)
         if endpoint is None:
             return self._logged_out()
@@ -892,9 +971,7 @@ class SAML2Client:
 
 
 def _log_failure(request: Request, exc: SAMLError) -> None:
-    # Parts of the text can come from the sender, so line breaks must not reach the log.
-    reason = str(exc).encode("unicode_escape").decode()
-    logger.warning("%s on %s: %s", type(exc).__name__, request.url.path, reason)
+    logger.warning("%s on %s: %s", type(exc).__name__, request.url.path, for_log(exc))
 
 
 def _digest(value: str) -> str:
@@ -904,10 +981,6 @@ def _digest(value: str) -> str:
 def _key(kind: str, *parts: str | list[str]) -> str:
     """Build a store key. Hashing keeps session tokens and user identifiers out of the store."""
     return f"{kind}:{_digest(json.dumps(parts))}"
-
-
-def _logout_key(idp_entity_id: str, name_id: str, scope: str | list[str]) -> str:
-    return _key("logged-out", idp_entity_id, name_id, scope)
 
 
 def _requested_path(request: Request) -> str:
