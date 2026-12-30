@@ -159,3 +159,6 @@ Set-AdfsRelyingPartyTrust -TargetName "your application" `
 ```
 
 It sends no attributes and no NameID until you add claim rules. Single logout needs the NameID.
+
+It doesn't support logout over SOAP, so it warns about that endpoint (MSIS7524) when you import the metadata. You can
+ignore that.
