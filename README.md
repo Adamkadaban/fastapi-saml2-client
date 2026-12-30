@@ -61,7 +61,7 @@ Python 3.11 or later is required. Add the `redis` extra if you run more than one
    SAML2Settings(..., keys=(KeyPair.from_files("saml.key", "saml.pem"),))
    ```
 
-   AD FS needs one more setting once you have a key. See the [notes](docs/configuration.md#ad-fs).
+   AD FS needs one more setting once you have a key. See the [notes](https://github.com/adamkadaban/fastapi-saml2-client/blob/main/docs/configuration.md#ad-fs).
 
 2. Start the application and give `https://app.example.edu/saml/metadata` to the identity provider. In Keycloak, that's
    Clients, then Import client.
@@ -75,8 +75,8 @@ Python 3.11 or later is required. Add the `redis` extra if you run more than one
    saml = SAML2Client(settings, store=RedisStore(Redis.from_url("redis://localhost")))
    ```
 
-[docs/configuration.md](docs/configuration.md) has every setting and notes for specific providers.
-[examples/app.py](examples/app.py) is a complete application.
+[docs/configuration.md](https://github.com/adamkadaban/fastapi-saml2-client/blob/main/docs/configuration.md) has every setting and notes for specific providers.
+[examples/app.py](https://github.com/adamkadaban/fastapi-saml2-client/blob/main/examples/app.py) is a complete application.
 
 ## Usage
 
@@ -138,12 +138,12 @@ their errata. These parts are missing:
   library sends is checked against the OASIS schemas.
 - Property-based tests rearrange and forge signed responses, and fail if one is accepted with anything other than the
   identity that was signed.
-- A [TLA+ model](formal/) covers replays, login CSRF and logout with several workers. It checks the design up to a small
+- A [TLA+ model](https://github.com/adamkadaban/fastapi-saml2-client/tree/main/formal) covers replays, login CSRF and logout with several workers. It checks the design up to a small
   size, and that removing a defense breaks it. It isn't a proof about the Python code.
-- [Browser tests](e2e/) run against Keycloak 26.8, Shibboleth 5.3, Microsoft Entra ID and AD FS on Windows Server 2025.
-  Only the Keycloak ones run in CI. Other providers haven't been tested.
+- [Browser tests](https://github.com/adamkadaban/fastapi-saml2-client/tree/main/e2e) run against Keycloak 26.8, Shibboleth 5.3, Microsoft Entra ID, Okta and AD FS on Windows Server
+  2025. Only the Keycloak ones run in CI. Other providers haven't been tested.
 
-It hasn't had an independent security audit. [docs/security.md](docs/security.md) explains what it protects against and
+It hasn't had an independent security audit. [docs/security.md](https://github.com/adamkadaban/fastapi-saml2-client/blob/main/docs/security.md) explains what it protects against and
 what is left to you.
 
 ## License
