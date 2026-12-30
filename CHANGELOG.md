@@ -2,6 +2,20 @@
 
 This project follows [Semantic Versioning](https://semver.org). Until 1.0, minor versions can change the API.
 
+## 0.1.2 (2026-12-30)
+
+Fixes from comparing this library with the known vulnerabilities and bugs of 16 others. None of the vulnerabilities
+worked here, and the most important ones are tests now.
+
+- Redirects signed with an ECDSA key work with Shibboleth, Keycloak and other Java software. Both encodings are accepted.
+- Encrypted assertions, names and attributes can use namespaces that are declared outside of them.
+- A signed assertion inside a signed response can do the same.
+- `NameID` values are no longer trimmed, because "admin " and "admin" can be different users at the provider.
+- Confirmations with a `NotBefore` in the past are accepted. The specification doesn't allow them, but some providers
+  send them.
+- RSA-OAEP with SHA-384 works under its standard name.
+- An artifact service with a malformed international domain name no longer causes a server error.
+
 ## 0.1.1 (2026-12-30)
 
 Fixes from a security and quality review. Everyone has to sign in again after the update.

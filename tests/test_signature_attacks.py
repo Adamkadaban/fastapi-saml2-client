@@ -1,12 +1,16 @@
 """Attacks on XML signatures. Most have worked against real SAML libraries."""
 
+import base64
 import copy
 from dataclasses import replace
+from hashlib import sha256
 
 import pytest
 import xmlsec
 from conftest import NOW, REQUEST_ID
 from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives.serialization import Encoding
 from hypothesis import given, settings
 from hypothesis import strategies as st
@@ -90,10 +94,27 @@ def wrap_original_in_extensions(response, original, evil):
     response.insert(1, extensions)
 
 
+def wrap_original_in_status(response, original, evil):
+    """CVE-2024-45409 in ruby-saml, which looked for the signed ID anywhere in the document."""
+    response.replace(original, evil)
+    evil.insert(1, copy.deepcopy(original.find("ds:Signature", NS)))
+    status = response.find("samlp:Status", NS)
+    etree.SubElement(status, f"{{{NS['samlp']}}}StatusDetail").append(original)
+
+
+def wrap_original_in_key_info(response, original, evil):
+    ds_signature = copy.deepcopy(original.find("ds:Signature", NS))
+    response.replace(original, evil)
+    evil.insert(1, ds_signature)
+    etree.SubElement(ds_signature, f"{DS}KeyInfo").append(original)
+
+
 @pytest.mark.parametrize("evil_id", ["_evil", "_assertion"])
 @pytest.mark.parametrize(
     "wrap",
     [
+        wrap_original_in_status,
+        wrap_original_in_key_info,
         wrap_before,
         wrap_after,
         wrap_evil_around_original,
@@ -131,6 +152,40 @@ def test_any_change_to_signed_content_is_detected(idp, spec, accept, path):
     element.set("Added", "x")
     with pytest.raises(SignatureError, match="Digest mismatch"):
         accept(response)
+
+
+def test_two_descriptions_of_what_is_signed(idp, spec, accept):
+    """CVE-2025-29774 in xml-crypto, which verified one and read the digest from the other."""
+    response = idp.response(spec)
+    ds_signature = response.find(".//ds:Signature", NS)
+    ds_signature.insert(0, copy.deepcopy(ds_signature.find("ds:SignedInfo", NS)))
+    with pytest.raises(MalformedMessageError, match="more than one SignedInfo"):
+        accept(response)
+
+
+@pytest.mark.parametrize("void", ["", 'xmlns:v="1" v:a=""'])
+def test_canonicalization_that_fails(idp, spec, accept, void):
+    """CVE-2025-66568 in ruby-saml, which took a failure for an empty document.
+
+    One genuine signature over nothing was then good for every forged document that libxml2
+    refuses to canonicalize.
+    """
+    nothing = etree.fromstring(spec.xml())
+    info = sign(nothing, idp.key).find("ds:Signature/ds:SignedInfo", NS)
+    info.find(".//ds:DigestValue", NS).text = base64.b64encode(sha256(b"").digest()).decode()
+    value = idp.key.private_key.sign(
+        etree.tostring(info, method="c14n", exclusive=True), padding.PKCS1v15(), hashes.SHA256()
+    )
+    evil = forged(spec, "_assertion")
+    ds_signature = etree.SubElement(evil, f"{DS}Signature")
+    evil.insert(1, ds_signature)
+    ds_signature.append(info)
+    etree.SubElement(ds_signature, f"{DS}SignatureValue").text = base64.b64encode(value).decode()
+    response = etree.tostring(idp.response(spec, signed="none", body=" "))
+    body = etree.tostring(evil).replace(b"<saml:Subject>", f"<saml:Subject {void}>".encode())
+    # Without the trick, only the digest is wrong, so the signature itself is genuine.
+    with pytest.raises(SignatureError, match="C14N failed" if void else "Digest mismatch"):
+        accept(response.replace(b"</samlp:Response>", body + b"</samlp:Response>"))
 
 
 def test_text_split_by_a_comment(idp, spec, accept):

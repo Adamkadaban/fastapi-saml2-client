@@ -11,10 +11,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 from cryptography.hazmat.primitives.asymmetric.types import CertificatePublicKeyTypes
-from cryptography.hazmat.primitives.asymmetric.utils import (
-    decode_dss_signature,
-    encode_dss_signature,
-)
+from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 from cryptography.hazmat.primitives.serialization import (
     Encoding,
     PublicFormat,
@@ -76,9 +73,9 @@ def sign_bytes(key: PrivateKey, algorithm: str, data: bytes) -> bytes:
         digest = _RSA_PSS[algorithm]()
         return key.sign(data, _pss(digest), digest)
     if isinstance(key, ec.EllipticCurvePrivateKey) and algorithm in _ECDSA:
-        r, s = decode_dss_signature(key.sign(data, ec.ECDSA(_ECDSA[algorithm]())))
-        size = (key.key_size + 7) // 8
-        return r.to_bytes(size, "big") + s.to_bytes(size, "big")
+        # The specification leaves the encoding open. Java, and with it Shibboleth and Keycloak,
+        # only knows this one.
+        return key.sign(data, ec.ECDSA(_ECDSA[algorithm]()))
     msg = f"signature algorithm {algorithm} does not match the configured key"
     raise ConfigurationError(msg)
 
@@ -93,10 +90,11 @@ def verify_bytes(key: PublicKey, algorithm: str, data: bytes, signature: bytes) 
             key.verify(signature, data, _pss(digest), digest)
         elif isinstance(key, ec.EllipticCurvePublicKey) and algorithm in _ECDSA:
             size = (key.key_size + 7) // 8
-            # A wrong length is caught here, because the halves would otherwise be misread.
-            _check_length(signature, 2 * size)
-            r, s = (int.from_bytes(half, "big") for half in (signature[:size], signature[size:]))
-            key.verify(encode_dss_signature(r, s), data, ec.ECDSA(_ECDSA[algorithm]()))
+            if len(signature) == 2 * size:
+                # Others use the encoding of XML signatures, which is just the two numbers.
+                halves = signature[:size], signature[size:]
+                signature = encode_dss_signature(*(int.from_bytes(half, "big") for half in halves))
+            key.verify(signature, data, ec.ECDSA(_ECDSA[algorithm]()))
         else:
             _reject_algorithm(algorithm)
     except InvalidSignature as exc:
@@ -107,12 +105,6 @@ def verify_bytes(key: PublicKey, algorithm: str, data: bytes, signature: bytes) 
 def _reject_algorithm(algorithm: str) -> NoReturn:
     msg = f"signature algorithm {algorithm!r} is not acceptable for this key"
     raise SignatureError(msg)
-
-
-def _check_length(signature: bytes, expected: int) -> None:
-    if len(signature) != expected:
-        msg = f"expected a signature of {expected} bytes but received {len(signature)}"
-        raise SignatureError(msg)
 
 
 def _pss(digest: hashes.HashAlgorithm) -> padding.PSS:

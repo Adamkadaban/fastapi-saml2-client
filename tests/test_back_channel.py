@@ -2,7 +2,7 @@
 
 import base64
 import hashlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from urllib.parse import urlencode
 
@@ -311,10 +311,22 @@ class TestArtifact:
         app = App(idp, sp_key, clock, metadata=idp.metadata(artifact=service))
         await app.login()
 
-    async def test_unreadable_address(self, make, idp):
-        service = SERVICE.replace(RESOLVER, "https://idp.example.edu:abc/x")
+    @pytest.mark.parametrize("address", ["https://idp.example.edu:abc/x", "https://xn--/x"])
+    async def test_unreadable_address(self, make, idp, address):
+        service = SERVICE.replace(RESOLVER, address)
         app = make(metadata=idp.metadata(artifact=service))
         assert (await log_in(app)).status_code == 503
+
+    @pytest.mark.parametrize("outer_signature", [False, True])
+    async def test_provider_cannot_speak_for_another(self, app, outer_signature):
+        """CVE-2026-49283 in SimpleSAMLphp, where the outer signature vouched for any issuer."""
+        app.resolver.signed = outer_signature
+        other = replace(app.idp, entity_id="https://other.example.edu")
+        app.idp, resolver_idp = other, app.idp
+        app.resolver.changes["issuer"] = resolver_idp.entity_id
+        response = await log_in(app, signed="none", issuer=other.entity_id)
+        assert response.status_code == 400
+        assert app.resolver.requests
 
     async def test_metadata_cannot_point_at_this_machine(self, make, idp):
         service = SERVICE.replace(RESOLVER, "http://127.0.0.1:8080/internal")

@@ -166,6 +166,7 @@ def sign(
     digest=xmlsec.Transform.SHA256,
     enveloped: bool = True,
     uri: str | None = None,
+    prefixes: list[str] | None = None,
 ) -> etree._Element:
     """Sign an element in place with libxmlsec1 and return a copy that is safe to search.
 
@@ -180,7 +181,9 @@ def sign(
     if enveloped:
         xmlsec.template.add_transform(reference, xmlsec.Transform.ENVELOPED)
     if reference_c14n is not None:
-        xmlsec.template.add_transform(reference, reference_c14n)
+        transform = xmlsec.template.add_transform(reference, reference_c14n)
+        if prefixes:
+            xmlsec.template.transform_add_c14n_inclusive_namespaces(transform, prefixes)
     context = xmlsec.SignatureContext()
     context.key = xmlsec_key(pair)
     context.register_id(element, "ID")
@@ -197,6 +200,7 @@ def encrypt(
     key_bits: int = 256,
     transport=xmlsec.Transform.RSA_OAEP,
     sibling_key: bool = False,
+    in_place: bool = False,
 ) -> etree._Element:
     """Encrypt an element with libxmlsec1 and return the wrapper around the ciphertext."""
     manager = xmlsec.KeysManager()
@@ -216,10 +220,15 @@ def encrypt(
     context = xmlsec.EncryptionContext(manager)
     key_type = xmlsec.KeyData.DES if method == xmlsec.Transform.DES3 else xmlsec.KeyData.AES
     context.key = xmlsec.Key.generate(key_type, key_bits, xmlsec.KeyDataType.SESSION)
-    # The element has to be alone in its document for the ciphertext to be self-contained.
-    document = etree.fromstring(etree.tostring(element))
-    parent = etree.Element("parent")
-    parent.append(document)
+    if in_place:
+        # The ciphertext then relies on the namespaces that the parent declares.
+        element.getparent().replace(element, holder)
+        holder.append(element)
+        document = element
+    else:
+        document = etree.fromstring(etree.tostring(element))
+        parent = etree.Element("parent")
+        parent.append(document)
     encrypted = context.encrypt_xml(template, document)
     holder.append(encrypted)
     if sibling_key:

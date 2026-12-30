@@ -8,8 +8,9 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from lxml import etree
 
-from .constants import NS_DS, NS_XENC, NS_XENC11
+from .constants import NS_DS, NS_XENC, NS_XENC11, NS_XSI
 from .errors import DecryptionError, MalformedMessageError
 from .keys import KeyPair
 from .xml import (
@@ -43,6 +44,7 @@ _OAEP: Final = f"{NS_XENC11}rsa-oaep"
 _DIGESTS: Final[dict[str, _Digest]] = {
     f"{NS_DS}sha1": hashes.SHA1,
     f"{NS_XENC}sha256": hashes.SHA256,
+    f"{NS_XENC}sha384": hashes.SHA384,
     "http://www.w3.org/2001/04/xmldsig-more#sha384": hashes.SHA384,
     f"{NS_XENC}sha512": hashes.SHA512,
 }
@@ -96,12 +98,26 @@ def decrypt_element(
             try:
                 content_key = private_key.decrypt(wrapped, oaep)
                 if len(content_key) == key_bytes:
-                    return parse_xml(decrypt(content_key, ciphertext), max_bytes=max_bytes)
+                    return _parse_inside(wrapper, decrypt(content_key, ciphertext), max_bytes)
             except (ValueError, InvalidTag, MalformedMessageError):
                 continue
     # One message for every failure, so that nothing downstream can act as a decryption oracle.
     msg = "no configured key could decrypt the element"
     raise DecryptionError(msg)
+
+
+def _parse_inside(wrapper: Element, data: bytes, max_bytes: int) -> Element:
+    """Parse decrypted XML, which may rely on namespaces declared around it."""
+    try:
+        return parse_xml(data, max_bytes=max_bytes)
+    except MalformedMessageError:
+        # Canonicalization drops xsi from the wrapper if only the encrypted part uses it.
+        context = etree.Element("context", nsmap={"xsi": NS_XSI} | wrapper.nsmap)
+        start, end = etree.tostring(context).removesuffix(b"/>") + b">", b"</context>"
+        root = parse_xml(start + data + end, max_bytes=len(start) + max_bytes + len(end))
+        if len(root) != 1:
+            raise
+        return root[0]
 
 
 def _encrypted_keys(wrapper: Element, data: Element) -> list[Element]:

@@ -1,4 +1,6 @@
 import asyncio
+import copy
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
@@ -132,6 +134,23 @@ class TestParsing:
         ):
             with pytest.raises(MetadataError):
                 parse(bad, signing_certificates=trusted)
+
+    @pytest.mark.parametrize("root_id", ["_md", "_other"])
+    @pytest.mark.parametrize("with_signature", [False, True])
+    def test_genuine_metadata_inside_a_forged_one(self, idp, root_id, with_signature):
+        """CVE-2026-152871 in python3-saml."""
+        genuine = sign(etree.fromstring(idp.metadata()), idp.key)
+        forged = etree.fromstring(replace(idp, entity_id="https://evil.example").metadata())
+        forged.set("ID", root_id)
+        if with_signature:
+            forged.insert(0, copy.deepcopy(genuine.find("ds:Signature", NS)))
+        forged.append(genuine)
+        with pytest.raises(MetadataError, match="sign"):
+            parse(
+                etree.tostring(forged).decode(),
+                entity_id="https://evil.example",
+                signing_certificates=(idp.key.certificate,),
+            )
 
 
 class Server:

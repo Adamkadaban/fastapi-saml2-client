@@ -247,6 +247,18 @@ class TestXml:
             parse_xml(data, max_bytes=LIMIT)
         assert parse_xml(data, max_bytes=LIMIT, allow_comments=True).tag == "a"
 
+    @pytest.mark.parametrize("doctype", ['a SYSTEM "{}"', 'a [<!ENTITY % x SYSTEM "{}">%x;]'])
+    def test_no_other_file_is_read(self, tmp_path, doctype):
+        """CVE-2024-52806 in SimpleSAMLphp, which refused the document only after loading it."""
+        broken = tmp_path / "x.dtd"
+        broken.write_text("<!BROKEN")
+        data = f"<!DOCTYPE {doctype.format(broken.as_uri())}><a/>".encode()
+        # Reading the file would fail with another error.
+        with pytest.raises(etree.XMLSyntaxError):
+            etree.fromstring(data, etree.XMLParser(load_dtd=True, resolve_entities=True))
+        with pytest.raises(MalformedMessageError, match="declarations are not allowed"):
+            parse_xml(data, max_bytes=LIMIT)
+
     def test_namespaces_in_scope_are_limited(self):
         """Copying an element with n namespaces takes n squared steps."""
         many = " ".join(f'xmlns:n{i}="urn:{i}"' for i in range(101))

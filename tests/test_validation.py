@@ -5,7 +5,7 @@ from datetime import timedelta
 
 import pytest
 from conftest import NOW, REQUEST_ID
-from idp import NS, SP_ENTITY_ID, AssertionSpec, encrypt, sign
+from idp import NS, SP_ENTITY_ID, XMLNS, AssertionSpec, encrypt, sign
 from lxml import etree
 
 from fastapi_saml2_client.bindings import InboundMessage
@@ -98,8 +98,8 @@ def test_accepts_any_signature_that_covers_the_assertion(
         pytest.param({"method": "urn:x"}, "not supported", id="confirmation-method"),
         pytest.param({"confirmations": ""}, "none present", id="no-confirmation"),
         pytest.param(
-            {"confirmation_extra": ' NotBefore="2026-03-01T12:00:00Z"'},
-            "must not contain NotBefore",
+            {"confirmation_extra": ' NotBefore="2026-03-01T12:01:01Z"'},
+            "confirmation is not valid before",
             id="confirmation-not-before",
         ),
         pytest.param(
@@ -383,6 +383,12 @@ class TestIdentity:
         user = validate(idp.response(replace(spec, attributes={name: ["a@b.c"]}))).user
         assert user.email == user.get("mail") == "a@b.c"
 
+    @pytest.mark.parametrize("name", ["admin ", "\nadmin", "adm in"])
+    def test_names_are_exactly_what_was_signed(self, idp, spec, validate, name):
+        """Someone who may call themselves "admin " must not become "admin"."""
+        user = validate(idp.response(replace(spec, name_id=name, attributes={"a": [name]}))).user
+        assert (user.name_id.value, user.get("a")) == (name, name)
+
     def test_qualifiers_are_kept(self, idp, spec, validate):
         attributes = 'NameQualifier="a" SPNameQualifier="b"'
         name_id = validate(idp.response(replace(spec, name_id_attributes=attributes))).user.name_id
@@ -416,14 +422,15 @@ class TestAttributes:
             "<saml:AttributeValue>one</saml:AttributeValue>"
             "<saml:AttributeValue/>"
             '<saml:AttributeValue xsi:nil="true"/>'
-            "<saml:AttributeValue><saml:NameID>targeted</saml:NameID></saml:AttributeValue>"
+            "<saml:AttributeValue><saml:NameID>targeted </saml:NameID></saml:AttributeValue>"
+            "<saml:AttributeValue><saml:NameID>x<saml:y/></saml:NameID></saml:AttributeValue>"
             '<saml:AttributeValue><x:y xmlns:x="urn:x">structured</x:y></saml:AttributeValue>'
             "</saml:Attribute>"
             '<saml:Attribute Name="a"><saml:AttributeValue>two</saml:AttributeValue>'
             '</saml:Attribute><saml:Attribute Name="empty"/>'
         )
         user = validate(idp.response(self.statement(spec, inner))).user
-        assert user.attributes == {"a": ("one", "", "targeted", "two"), "empty": ()}
+        assert user.attributes == {"a": ("one", "", "targeted ", "two"), "empty": ()}
         assert user.get("empty", "default") == "default"
 
     def test_friendly_name_is_not_trusted(self, idp, spec, validate):
@@ -467,3 +474,66 @@ def test_other_messages_are_not_responses(idp, validate):
     request = etree.fromstring(idp.logout_request(now=NOW))
     with pytest.raises(MalformedMessageError, match="expected a Response"):
         validate(request)
+
+
+def test_confirmation_that_is_already_valid(idp, spec, validate):
+    """Profiles 4.1.4.2 forbids NotBefore, but some providers send it."""
+    extra = ' NotBefore="2026-03-01T12:01:00Z"'
+    validate(idp.response(replace(spec, confirmation_extra=extra)))
+
+
+def test_request_id_has_to_be_signed(idp, spec, validate):
+    """CVE-2026-49284: outside the assertion, anyone can add the ID that we are waiting for."""
+    response = idp.response(replace(spec, in_response_to=None), in_response_to=REQUEST_ID)
+    with pytest.raises(ValidationError, match="answers request None"):
+        validate(response)
+
+
+XSI = 'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"'
+
+
+def reparse(element):
+    return etree.fromstring(etree.tostring(element))
+
+
+@pytest.fixture
+def inheriting(idp, spec):
+    """A response whose assertion uses prefixes that only the response declares."""
+    text = etree.tostring(idp.response(spec, signed="none")).decode()
+    head, tag, tail = text.partition("<saml:Assertion")
+    tail = tail.replace(f" {XMLNS}", "").replace(
+        "<saml:AttributeValue>", '<saml:AttributeValue xsi:nil="0">'
+    )
+    head = head.replace(XMLNS, f'{XMLNS} {XSI} xmlns:xs="http://www.w3.org/2001/XMLSchema"')
+    return etree.fromstring(head + tag + tail)
+
+
+@pytest.mark.parametrize("encrypted", [False, True])
+@pytest.mark.parametrize("response_signed", [False, True])
+def test_assertion_may_use_namespaces_of_the_response(
+    idp, sp_key, validate, inheriting, encrypted, response_signed
+):
+    sign(inheriting.find("saml:Assertion", NS), idp.key, prefixes=["xs"])
+    response = reparse(inheriting)
+    if encrypted:
+        encrypt(response.find("saml:Assertion", NS), sp_key, in_place=True)
+    if response_signed:
+        response = sign(reparse(response), idp.key)
+    assert validate(response).user.email == "albert@example.edu"
+
+
+def test_encrypted_parts_may_use_namespaces_of_the_response(idp, sp_key, validate, inheriting):
+    for path, wrapper in (("NameID", "EncryptedID"), ("Attribute", "EncryptedAttribute")):
+        encrypt(inheriting.find(f".//saml:{path}", NS), sp_key, wrapper=wrapper, in_place=True)
+    response = reparse(inheriting)
+    sign(response.find("saml:Assertion", NS), idp.key)
+    user = validate(reparse(response)).user
+    assert (user.name_id.value, user.email) == ("albert@example.edu", "albert@example.edu")
+
+
+def test_unsigned_assertion_in_a_signed_response_comes_from_the_signed_copy(
+    idp, sp_key, validate, inheriting
+):
+    encrypt(inheriting.find("saml:Assertion", NS), sp_key, in_place=True)
+    login = validate(sign(reparse(inheriting), idp.key), require_signed_assertions=False)
+    assert login.user.email == "albert@example.edu"

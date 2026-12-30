@@ -4,6 +4,7 @@ import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
+from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 from cryptography.hazmat.primitives.serialization import (
     BestAvailableEncryption,
     Encoding,
@@ -14,7 +15,7 @@ from cryptography.x509.oid import NameOID
 from lxml import etree
 
 from fastapi_saml2_client import ConfigurationError, KeyPair, SignatureError
-from fastapi_saml2_client.keys import SIGNATURE_ALGORITHMS, sign_bytes, verify_bytes
+from fastapi_saml2_client.keys import ECDSA_SHA256, SIGNATURE_ALGORITHMS, sign_bytes, verify_bytes
 from fastapi_saml2_client.signature import sign_element, verify_element
 
 
@@ -63,6 +64,18 @@ def test_every_algorithm(name, algorithm):
     for data, bad in ((b"other", signature), (b"data", signature[:-1])):
         with pytest.raises(SignatureError):
             verify_bytes(key.public_key(), algorithm, data, bad)
+
+
+def test_ecdsa_encodings():
+    """Java and OpenSSL use DER where XML signatures have two plain numbers."""
+    key, data = KEYS["secp256r1"], b"data"
+    key.public_key().verify(sign_bytes(key, ECDSA_SHA256, data), data, ec.ECDSA(hashes.SHA256()))
+    der = key.sign(data, ec.ECDSA(hashes.SHA256()))
+    verify_bytes(key.public_key(), ECDSA_SHA256, data, der)
+    plain = b"".join(number.to_bytes(32, "big") for number in decode_dss_signature(der))
+    verify_bytes(key.public_key(), ECDSA_SHA256, data, plain)
+    with pytest.raises(SignatureError, match="does not match"):
+        verify_bytes(key.public_key(), ECDSA_SHA256, data, plain[::-1])
 
 
 @pytest.mark.parametrize("name", KEYS)

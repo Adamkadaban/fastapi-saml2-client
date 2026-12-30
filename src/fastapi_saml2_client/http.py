@@ -36,7 +36,7 @@ async def exchange(
                 if len(body) > max_bytes:
                     msg = f"the answer is larger than {max_bytes} bytes"
                     raise BackChannelError(msg)
-    except (httpx.HTTPError, httpx.InvalidURL) as exc:
+    except (httpx.HTTPError, httpx.InvalidURL, UnicodeError) as exc:
         # Timeouts have no text of their own.
         raise BackChannelError(str(exc) or type(exc).__name__) from exc
     return bytes(body)

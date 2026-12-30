@@ -122,7 +122,8 @@ async def anyone(
 ```
 
 Check `user.idp_entity_id` before you trust an identifier, since two providers can use the same one for different
-people.
+people. The same goes for values with a scope, such as `eduPersonPrincipalName` and `eduPersonScopedAffiliation`. Nothing
+stops a provider from sending `dean@university.example`, so check that the part after the `@` belongs to it.
 
 ## Attributes
 

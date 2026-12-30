@@ -218,3 +218,23 @@ def test_corrupt_ciphertext_never_escapes_as_another_exception(
         return
     # AES-CBC cannot detect every change, which is why it is opt-in.
     assert kind == "cbc" or (changed == data and result.text == "secret")
+
+
+def test_only_one_element_may_be_encrypted():
+    root = etree.fromstring('<p xmlns:x="urn:x"><x:a><x:b/></x:a></p>')
+    encrypt(root[0], KEY, in_place=True)
+    assert decrypt(root[0]).tag == "{urn:x}a"
+    nonce, key = b"n" * 12, AESGCM.generate_key(256)
+    for value, data in zip(
+        root.iter(f"{{{XENC}}}CipherValue"),
+        (
+            KEY.certificate.public_key().encrypt(
+                key, padding.OAEP(padding.MGF1(hashes.SHA1()), hashes.SHA1(), None)
+            ),
+            nonce + AESGCM(key).encrypt(nonce, b"<x:a/><x:a/>", None),
+        ),
+        strict=True,
+    ):
+        value.text = base64.b64encode(data).decode()
+    with pytest.raises(DecryptionError, match="no configured key"):
+        decrypt(root[0])
