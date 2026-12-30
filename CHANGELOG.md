@@ -2,9 +2,12 @@
 
 This project follows [Semantic Versioning](https://semver.org). Until 1.0, minor versions can change the API.
 
-## 0.1.2 (2026-12-30)
+## 0.2.0 (2026-12-30)
 
-Fixes from comparing this library with the known vulnerabilities and bugs of 16 others. None of the vulnerabilities
+Post-quantum signatures with ML-DSA, for your keys and the provider's. They were tested against libxmlsec 1.3.14 in both
+directions. No provider that we know of supports them for SAML yet, and the names of the algorithms can still change.
+
+The rest are fixes from comparing this library with the known vulnerabilities and bugs of 16 others. None of the vulnerabilities
 worked here, and the most important ones are tests now.
 
 - Redirects signed with an ECDSA key work with Shibboleth, Keycloak and other Java software. Both encodings are accepted.

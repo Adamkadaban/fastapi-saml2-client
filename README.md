@@ -32,6 +32,7 @@ Opening `/profile` sends the browser to the identity provider and back.
 - Back-channel logout over SOAP, so that an administrator can end a session without the user's browser
 - The HTTP-Artifact binding, which keeps assertions out of the browser
 - Signed requests, and encrypted assertions, names and attributes
+- Post-quantum signatures with ML-DSA, once your provider [supports them](https://github.com/adamkadaban/fastapi-saml2-client/blob/main/docs/configuration.md#post-quantum-cryptography)
 - Identity provider metadata from a URL or a string, with refresh, key rotation and optional signature checks
 - Service provider metadata to hand to whoever runs the identity provider
 - Sessions in memory or in Redis
@@ -139,7 +140,7 @@ their errata. These parts are missing:
 - Sending requests by artifact. Only responses can come that way.
 - Responses with more than one assertion, or with more than one `AuthnStatement` in it
 - Provider metadata that has bare keys and no certificates
-- Encryption to ECDSA keys, which can only sign
+- Encryption to ECDSA and ML-DSA keys, which can only sign
 - SHA-1 signatures and RSA 1.5 key transport, which are refused on purpose
 
 ## Testing
